@@ -1,0 +1,49 @@
+
+name: Build Rubber Duck for Windows
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-vst3:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Extract standalone R025 source
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath 'Rubber_Duck_R025_Standalone_Source.zip' -DestinationPath 'source'
+
+      - name: Compile and validate VST3
+        shell: pwsh
+        working-directory: 'source/Rubber Duck R025'
+        run: |
+          python -u BUILD.py --no-install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binary = 'dist/Rubber Duck.vst3/Contents/x86_64-win/Rubber Duck.vst3'
+          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Validated VST3 binary missing' }
+
+      - name: Upload finished plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rubber-Duck-R025-Windows-x64
+          path: 'source/Rubber Duck R025/dist/'
+          if-no-files-found: error
+
+      - name: Save diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rubber-Duck-R025-build-logs
+          path: |
+            source/Rubber Duck R025/BUILD_LOG.txt
+            source/Rubber Duck R025/build-vst3/RUBBER_DUCK_BUILD_RECEIPT.txt
+          if-no-files-found: ignore
