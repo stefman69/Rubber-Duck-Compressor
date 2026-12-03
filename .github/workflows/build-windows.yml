@@ -1,4 +1,3 @@
-
 name: Build Rubber Duck for Windows
 on:
   workflow_dispatch:
@@ -6,49 +5,118 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/build-windows.yml'
-      - 'Rubber_Duck_R025_Standalone_Source.zip'
+      - 'plugin/**'
 
 permissions:
   contents: read
 
 jobs:
+  source-check:
+    runs-on: ubuntu-latest
+    outputs:
+      import_required: ${{ steps.check.outputs.import_required }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - id: check
+        shell: bash
+        run: |
+          if [ -f plugin/BUILD.py ]; then
+            echo 'import_required=false' >> "$GITHUB_OUTPUT"
+          else
+            test ! -e plugin
+            echo 'import_required=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  import-r025:
+    needs: source-check
+    if: needs.source-check.outputs.import_required == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.import.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Import the verified R025 baseline and fix CMake paths
+        id: import
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, zipfile
+          archive = Path('Rubber_Duck_R025_Standalone_Source.zip')
+          expected = 'd6f247ca874c769bb2caa81b556bc22bbffe174a449b23b39144d237f4745f6e'
+          assert hashlib.sha256(archive.read_bytes()).hexdigest() == expected, 'R025 archive checksum mismatch'
+          dest = Path('plugin')
+          assert not dest.exists(), 'Refusing to overwrite source'
+          with zipfile.ZipFile(archive) as z:
+              assert len(z.infolist()) == 78 and z.testzip() is None
+              for item in z.infolist():
+                  parts = Path(item.filename).parts
+                  assert parts[0] == 'Rubber Duck R025' and '..' not in parts and len(parts) > 1
+                  out = dest.joinpath(*parts[1:])
+                  assert out.resolve().is_relative_to(dest.resolve())
+                  if item.is_dir():
+                      out.mkdir(parents=True, exist_ok=True)
+                  else:
+                      out.parent.mkdir(parents=True, exist_ok=True)
+                      out.write_bytes(z.read(item))
+          def replace(path, old, new):
+              p = dest / path
+              data = p.read_bytes()
+              assert data.count(old) == 1, f'Unexpected source: {p}'
+              p.write_bytes(data.replace(old, new))
+          replace('BUILD.py', b"f'-DIPLUG2_DIR={framework}'", b"f'-DIPLUG2_DIR:PATH={framework.as_posix()}'")
+          replace('CMakeLists.txt', b'if(MB4_PLUGIN)\n', b'if(MB4_PLUGIN)\n  # Normalize native separators before including iPlug2.\n  file(TO_CMAKE_PATH "${IPLUG2_DIR}" IPLUG2_DIR)\n')
+          (dest / '.gitignore').write_text('/deps/\n/build-*/\n/dist/\n/previous-plugins/\n/BUILD_LOG.txt\n__pycache__/\n*.pyc\n', encoding='utf-8')
+          (dest / 'Documentation' / 'CLOUD_BUILD.md').write_text(
+              '# Cloud build agreement\n\nThe tracked plugin/ tree is now the primary source. The original R025 ZIP is retained as a baseline. Future revisions edit tracked files, preserving plugin IDs, DSP tests, native resource registration and Windows editor smoke validation. The Windows workflow runs BUILD.py --no-install and uploads the complete VST3 bundle and diagnostic logs. The initial Windows run 47016892742 passed all 17 C++ tests but failed in iPlug2 CMake path parsing; the import changes only BUILD.py and CMakeLists.txt, with no DSP or UI changes. Native compilation remains to be verified.\n', encoding='utf-8')
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- plugin
+          git commit -m 'Import R025 source and fix Windows CMake dependency path'
+          git push origin HEAD:refs/heads/main
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   windows-vst3:
+    needs: [source-check, import-r025]
+    if: ${{ !cancelled() && needs.source-check.result == 'success' && (needs.import-r025.result == 'success' || needs.import-r025.result == 'skipped') }}
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.import-r025.outputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-
-      - name: Extract standalone R025 source
-        shell: pwsh
-        run: |
-          Expand-Archive -LiteralPath 'Rubber_Duck_R025_Standalone_Source.zip' -DestinationPath 'source'
-
       - name: Compile and validate VST3
         shell: pwsh
-        working-directory: 'source/Rubber Duck R025'
+        working-directory: plugin
         run: |
           python -u BUILD.py --no-install
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $binary = 'dist/Rubber Duck.vst3/Contents/x86_64-win/Rubber Duck.vst3'
           if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Validated VST3 binary missing' }
-
+          if (-not (Test-Path -LiteralPath 'build-vst3/RUBBER_DUCK_BUILD_RECEIPT.txt' -PathType Leaf)) { throw 'Native validation receipt missing' }
       - name: Upload finished plugin
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: Rubber-Duck-R025-Windows-x64
-          path: 'source/Rubber Duck R025/dist/'
+          name: Rubber-Duck-Windows-x64
+          path: plugin/dist/
           if-no-files-found: error
-
       - name: Save diagnostic logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: Rubber-Duck-R025-build-logs
+          name: Rubber-Duck-build-logs
           path: |
-            source/Rubber Duck R025/BUILD_LOG.txt
-            source/Rubber Duck R025/build-vst3/RUBBER_DUCK_BUILD_RECEIPT.txt
+            plugin/BUILD_LOG.txt
+            plugin/build-vst3/RUBBER_DUCK_BUILD_RECEIPT.txt
           if-no-files-found: ignore
+
