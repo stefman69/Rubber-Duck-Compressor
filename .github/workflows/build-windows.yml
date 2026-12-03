@@ -2,6 +2,11 @@
 name: Build Rubber Duck for Windows
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-windows.yml'
+      - 'Rubber_Duck_R025_Standalone_Source.zip'
 
 permissions:
   contents: read
