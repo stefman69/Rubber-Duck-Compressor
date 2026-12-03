@@ -1,0 +1,62 @@
+R023 regression report — local Linux Release build, 512 KiB stack
+Internal ctest changing into directory: /tmp/rd23/build
+Test project /tmp/rd23/build
+      Start 11: mb4_r019
+      Start  6: mb4_focus
+      Start  9: mb4_r013
+      Start  7: mb4_r009
+      Start  3: mb4_learn
+      Start  1: mb4_dsp
+ 1/16 Test #11: mb4_r019 .........................   Passed    2.18 sec
+      Start  4: mb4_r006
+ 2/16 Test  #1: mb4_dsp ..........................   Passed    6.55 sec
+      Start 13: mb4_rounded_focus
+ 3/16 Test  #4: mb4_r006 .........................   Passed    5.04 sec
+      Start 15: mb4_r022
+ 4/16 Test  #3: mb4_learn ........................   Passed    7.62 sec
+      Start 12: mb4_flat_focus
+ 5/16 Test #13: mb4_rounded_focus ................   Passed    2.34 sec
+      Start 16: mb4_r023
+ 6/16 Test #12: mb4_flat_focus ...................   Passed    1.81 sec
+      Start 14: mb4_r021
+ 7/16 Test #14: mb4_r021 .........................   Passed    0.68 sec
+      Start  2: mb4_telemetry
+ 8/16 Test #15: mb4_r022 .........................   Passed    3.40 sec
+      Start  8: mb4_auto
+ 9/16 Test #16: mb4_r023 .........................   Passed    2.08 sec
+      Start  5: mb4_ui_contract
+10/16 Test  #5: mb4_ui_contract ..................   Passed    0.02 sec
+      Start 10: mb4_brand
+11/16 Test #10: mb4_brand ........................   Passed    0.01 sec
+12/16 Test  #2: mb4_telemetry ....................   Passed    0.97 sec
+13/16 Test  #8: mb4_auto .........................   Passed    0.64 sec
+14/16 Test  #7: mb4_r009 .........................   Passed   13.27 sec
+15/16 Test  #9: mb4_r013 .........................   Passed   19.25 sec
+16/16 Test  #6: mb4_focus ........................   Passed   20.75 sec
+
+100% tests passed, 0 tests failed out of 16
+
+Total Test time (real) =  20.76 sec
+
+PASS 44100 Hz moving conflict center 90 / 241 Hz, width 1.63228 oct, depth 49.3593 dB, boundaries 180 / 357 / 2200
+PASS 48000 Hz moving conflict center 90 / 241 Hz, width 1.57931 oct, depth 49.3493 dB, boundaries 180 / 357 / 2200
+PASS 96000 Hz moving conflict center 90 / 241 Hz, width 1.61063 oct, depth 49.3485 dB, boundaries 180 / 357 / 2200
+PASS 192000 Hz moving conflict center 90 / 241 Hz, width 1.79518 oct, depth 49.3578 dB, boundaries 203 / 357 / 2200
+PASS actual two-pass drift center 90 Hz / 241 Hz; trigger 65 Hz, measured -42.1642 dB
+PASS actual two-pass drift center 90 Hz / 241 Hz; trigger 120 Hz, measured -43.796 dB
+PASS water mapping and duck anchor
+
+test_native_write_contract (__main__.Tests.test_native_write_contract) ... ok
+test_no_old_revision_lookup (__main__.Tests.test_no_old_revision_lookup) ... ok
+test_staging_and_registration (__main__.Tests.test_staging_and_registration) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.004s
+
+OK
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.001s
+
+OK
+Native Windows VST3 build / DAW validation: not run here.

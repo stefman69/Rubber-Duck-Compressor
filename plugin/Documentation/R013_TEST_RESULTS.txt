@@ -1,0 +1,174 @@
+Internal ctest changing into directory: /tmp/mb4r013
+UpdateCTestConfiguration  from :/tmp/mb4r013/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/tmp/mb4r013/DartConfiguration.tcl
+Test project /tmp/mb4r013
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 6
+    Start 6: mb4_focus
+
+6: Test command: /tmp/mb4r013/mb4_focus_tests
+6: Working Directory: /tmp/mb4r013
+6: Test timeout computed to be: 10000000
+test 9
+    Start 9: mb4_r013
+
+9: Test command: /tmp/mb4r013/mb4_r013_tests
+9: Working Directory: /tmp/mb4r013
+9: Test timeout computed to be: 10000000
+test 7
+    Start 7: mb4_r009
+
+7: Test command: /tmp/mb4r013/mb4_r009_tests
+7: Working Directory: /tmp/mb4r013
+7: Test timeout computed to be: 10000000
+test 3
+    Start 3: mb4_learn
+
+3: Test command: /tmp/mb4r013/mb4_learn_tests
+3: Working Directory: /tmp/mb4r013
+3: Test timeout computed to be: 10000000
+test 1
+    Start 1: mb4_dsp
+
+1: Test command: /tmp/mb4r013/mb4_tests
+1: Working Directory: /tmp/mb4r013
+1: Test timeout computed to be: 10000000
+7: PASS 44100 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.08799 / 4.43553 / 0.591284 ms
+7: plan cross 110 330 2544 plan 65 0 1500 0
+7: PASS transient calibrated focus 65 / 1500 Hz; 13.6948 / 10.1122 dB focus reduction
+7: plan cross 120 330 4000 plan 65 0 1500 0
+7: PASS sustained calibrated focus 65 / 1500 Hz; 12.5858 / 8.20322 dB focus reduction
+7: PASS 48000 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.08857 / 4.43607 / 0.591536 ms
+7: plan cross 120 330 2550 plan 65 0 1500 0
+7: PASS transient calibrated focus 65 / 1500 Hz; 13.6947 / 11.5821 dB focus reduction
+7: plan cross 120 800 4000 plan 65 0 1500 0
+7: PASS sustained calibrated focus 65 / 1500 Hz; 11.3684 / 9.87625 dB focus reduction
+7: PASS 96000 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.09093 / 4.43828 / 0.592549 ms
+7: plan cross 120 330 2550 plan 65 0 1500 0
+1: PASS static curve, soft knee, range
+1: PASS crossover magnitude 156 measurements; worst dB=0.000000
+1: PASS 10ms attack, 100ms release, -15dB external gain, isolation, no leakage
+1: PASS frequency selective external RMS detector; 50Hz GR=-11.498878 dB
+1: PASS band bypass preserves crossover reconstruction
+1: PASS solo and 50 percent amplitude-domain wet/dry
+1: PASS master 0/50/100 percent mix, phase alignment, +/- output trim, and 10ms automation smoothing at four sample rates
+1: PASS solo audition retained at master 0 percent
+1: PASS randomized signal, crossover and sidechain switching; peak=1.685492
+1: PASS ALL DSP TESTS
+1/9 Test #1: mb4_dsp ..........................   Passed    2.58 sec
+test 4
+    Start 4: mb4_r006
+
+4: Test command: /tmp/mb4r013/mb4_r006_tests
+4: Working Directory: /tmp/mb4r013
+4: Test timeout computed to be: 10000000
+7: PASS transient calibrated focus 65 / 1500 Hz; 13.6947 / 11.0184 dB focus reduction
+7: plan cross 120 800 4000 plan 65 0 1500 0
+3: PASS 44100 Hz transient primary/secondary ranking and independent weaker-band decision
+3: PASS 48000 Hz transient primary/secondary ranking and independent weaker-band decision
+3: PASS 96000 Hz transient primary/secondary ranking and independent weaker-band decision
+3: PASS 192000 Hz transient primary/secondary ranking and independent weaker-band decision
+3: PASS sustained/no overlap/no signal/manual edit guard
+3: PASS one-shot capture
+2/9 Test #3: mb4_learn ........................   Passed    4.32 sec
+test 2
+    Start 2: mb4_telemetry
+
+2: Test command: /tmp/mb4r013/mb4_telemetry_tests
+2: Working Directory: /tmp/mb4r013
+2: Test timeout computed to be: 10000000
+4: PASS 44100 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+4: PASS 48000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+4: PASS 96000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+4: PASS 192000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+4: PASS two-pass learning: crossovers 120 / 330 / 2550 Hz, 2 bands, 10.5916 dB measured peak ducking
+4: PASS 1-3 band learner / static graph controls / actual synchronized output FFT
+3/9 Test #4: mb4_r006 .........................   Passed    1.98 sec
+test 8
+    Start 8: mb4_auto
+
+8: Test command: /tmp/mb4r013/mb4_auto_tests
+8: Working Directory: /tmp/mb4r013
+8: Test timeout computed to be: 10000000
+2: PASS effective GR, detector audition/exit and stereo FFT amplitude at four rates
+2: PASS filtered detector listen for all four bands
+2: PASS six mono/stereo bus arrangements, no-sidechain and mono/stereo sidechain
+2: PASS meter values, FFT frame queue saturation/recovery, concurrent transfer
+2: PASS R004 sidechain FFT separation, aux peak/status, detector levels, audible ducking, unity ratio, disconnect at four rates
+2: PASS crossover graph log mapping
+2: PASS ALL TELEMETRY TESTS
+4/9 Test #2: mb4_telemetry ....................   Passed    0.30 sec
+test 5
+    Start 5: mb4_ui_contract
+
+5: Test command: /tmp/mb4r013/mb4_ui_contract_tests
+5: Working Directory: /tmp/mb4r013
+5: Test timeout computed to be: 10000000
+5: PASS R013 multi-band host parameter application for 1-4 bands (mock)
+5: PASS R012 transport stop/resume, trim-safe auto apply, heavy selection; R011 stopped-open startup / headless internal learning / external recalibration / manual edits / strength selector
+5: PASS actual Editor.h manual detector handlers, nested submenu tags, 1-4 visible controls, learned parameter application and host notification sequence, focus toggle/menu/learning (mock adapter)
+5/9 Test #5: mb4_ui_contract ..................   Passed    0.03 sec
+8: PASS internal predicted reduction 2.5994 dB
+8: PASS internal predicted reduction 5.19879 dB
+8: PASS internal predicted reduction 9.09789 dB
+8: PASS internal predicted reduction 15.5964 dB
+8: PASS actual four-band internal audio learns all occupied bands
+8: PASS real main-only audio attenuation 1.87523 dB
+8: PASS real main-only audio attenuation 3.76544 dB
+8: PASS real main-only audio attenuation 6.36615 dB
+8: PASS real main-only audio attenuation 10.3817 dB
+8: PASS preference persistence on/off, route generation, silence/level/brief event rejection, one-shot spectral source change at four rates
+6/9 Test #8: mb4_auto .........................   Passed    0.24 sec
+7: PASS sustained calibrated focus 65 / 1500 Hz; 12.281 / 9.21674 dB focus reduction
+7: PASS 192000 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.09151 / 4.43883 / 0.5928 ms
+7: plan cross 265 882 2550 plan 70 0 1500 0
+7: PASS transient calibrated focus 70 / 1500 Hz; 13.5716 / 11.5007 dB focus reduction
+7: plan cross 47 330 4000 plan 0 70 1500 0
+7: PASS sustained calibrated focus 70 / 1500 Hz; 11.6986 / 9.53572 dB focus reduction
+7/9 Test #7: mb4_r009 .........................   Passed    7.44 sec
+9: PASS 44100 Hz 1 bands: all occupied bands learned, active GR and focus
+9: PASS 44100 Hz 2 bands: all occupied bands learned, active GR and focus
+9: PASS 44100 Hz 3 bands: all occupied bands learned, active GR and focus
+9: PASS 44100 Hz 4 bands: all occupied bands learned, active GR and focus
+9: PASS 48000 Hz 1 bands: all occupied bands learned, active GR and focus
+9: PASS 48000 Hz 2 bands: all occupied bands learned, active GR and focus
+9: PASS 48000 Hz 3 bands: all occupied bands learned, active GR and focus
+9: PASS 48000 Hz 4 bands: all occupied bands learned, active GR and focus
+9: PASS 96000 Hz 1 bands: all occupied bands learned, active GR and focus
+9: PASS 96000 Hz 2 bands: all occupied bands learned, active GR and focus
+9: PASS 96000 Hz 3 bands: all occupied bands learned, active GR and focus
+9: PASS 96000 Hz 4 bands: all occupied bands learned, active GR and focus
+9: PASS 192000 Hz 1 bands: all occupied bands learned, active GR and focus
+9: PASS 192000 Hz 2 bands: all occupied bands learned, active GR and focus
+9: PASS 192000 Hz 3 bands: all occupied bands learned, active GR and focus
+9: PASS 192000 Hz 4 bands: all occupied bands learned, active GR and focus
+9: PASS Heavy same trigger, strong vs weak 1500 Hz overlap: 22.4968 / 13.2389 dB planned cut
+9: PASS same-band nonoverlap and single-conflict rejection of empty bands
+8/9 Test #9: mb4_r013 .........................   Passed   13.34 sec
+6: PASS 44100 Hz new deep focus -111.393 dB
+6: PASS 44100 Hz new deep ordinary -111.242 dB
+6: PASS 44100 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+6: PASS 44100 Hz actual center -12 dB / off-frequency -0.0292394 dB; Q, mix, bypass, disconnect, topology and graph transfer
+6: PASS 48000 Hz new deep focus -111.393 dB
+6: PASS 48000 Hz new deep ordinary -111.242 dB
+6: PASS 48000 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+6: PASS 48000 Hz actual center -12 dB / off-frequency -0.0294159 dB; Q, mix, bypass, disconnect, topology and graph transfer
+6: PASS 96000 Hz new deep focus -111.393 dB
+6: PASS 96000 Hz new deep ordinary -111.241 dB
+6: PASS 96000 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+6: PASS 96000 Hz actual center -12 dB / off-frequency -0.0301378 dB; Q, mix, bypass, disconnect, topology and graph transfer
+6: PASS 192000 Hz new deep focus -111.394 dB
+6: PASS 192000 Hz new deep ordinary -111.241 dB
+6: PASS 192000 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+6: PASS 192000 Hz actual center -12 dB / off-frequency -0.0303195 dB; Q, mix, bypass, disconnect, topology and graph transfer
+6: PASS focus telemetry
+9/9 Test #6: mb4_focus ........................   Passed   16.05 sec
+
+100% tests passed, 0 tests failed out of 9
+
+Total Test time (real) =  16.05 sec

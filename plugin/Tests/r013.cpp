@@ -1,0 +1,23 @@
+#include "../DSP/Learn.h"
+#include <memory>
+#include <iostream>
+#include <stdexcept>
+using namespace mb4;
+void check(bool b,const char* m){if(!b)throw std::runtime_error(m);}
+struct Capture{LearnData data;PeakProfile profile;};
+constexpr std::array<double,4> hz{65,350,1500,6500};
+std::unique_ptr<Capture> capture(double sr,int count,const std::array<double,3>& cross,const std::array<double,4>& mainAmp,const std::array<double,4>& sideAmp,bool transient,const FocusPlan& plan={},bool displaced=false){
+  auto c=std::make_unique<Capture>();auto l=std::make_unique<Learner>();auto fft=std::make_unique<Spectrum>();auto frame=std::make_unique<SpectrumFrame>();frame->rate=sr;const auto tok=l->start(cross,plan);Engine e;e.reset(sr);Settings s;s.count=count;s.cross=cross;
+  for(int b=0;b<count;++b)if(plan[b].hz>0){s.band[b].focus=true;s.band[b].focusHz=plan[b].hz;s.band[b].focusQ=plan[b].q;}e.set(s);
+  int pos=0;for(int i=0;i<int(sr*8.05);++i){const double t=i/sr;const bool on=!transient||std::fmod(t,.4)<.08;double m=0,x=0;for(int b=0;b<4;++b){m+=mainAmp[b]*std::sin(2*pi*hz[b]*t);x+=sideAmp[b]*std::sin(2*pi*(displaced?hz[b]*1.45:hz[b])*t);}x*=on;
+    if(i%64==0)l->beginBlock(sr,cross,true,tok);AnalysisSample a;e.tick(m,m,x,x,true,&a);l->push(a);frame->l[pos]=frame->r[pos]=float(m);frame->sl[pos]=frame->sr[pos]=float(x);if(++pos==FFTSize){pos=0;c->profile.add(fft->analyze(*frame),fft->analyze(*frame,true),sr);}}
+  check(l->take(c->data),"capture complete");return c;
+}
+int main(){try{const std::array<double,3> cross{120,800,4000};const std::array<double,4> main{.20,.15,.14,.12},side{.34,.19,.14,.11};
+  for(double sr:{44100.,48000.,96000.,192000.})for(int count=1;count<=4;++count){auto c=capture(sr,count,cross,main,side,true);auto g=recommend(c->data,&c->profile,cross,count);check(g.status==GuessStatus::Ready&&g.transient,"transient guess ready");auto next=proposeCross(c->profile,g,cross,count);auto plan=planFocus(c->profile,g,next,count);adjustFocusStrength(plan,Strength::Heavy);auto second=capture(sr,count,next,main,side,true,plan);g=recommend(second->data,&c->profile,next,count);adjustStrength(g,Strength::Heavy);calibrateFocus(g,second->data,plan,count);Settings s;s.cross=next;s.count=count;for(int b=0;b<count;++b){const auto& q=g.bands[b];check(q.selected&&q.ratio>1&&q.focus.hz>0,"all occupied bands learned and focused");auto& v=s.band[b];v.source=q.source;v.threshold=q.threshold;v.ratio=q.ratio;v.focusThreshold=v.threshold;v.focusRatio=v.ratio;v.attack=q.attack;v.release=q.release;v.knee=q.knee;v.range=q.range;v.focus=true;v.focusHz=q.focus.hz;v.focusQ=q.focus.q;v.focusDepth=q.focus.depth;}for(int b=count;b<4;++b)check(!g.bands[b].selected&&plan[b].hz==0,"hidden band untouched");
+    Engine e;e.reset(sr);e.set(s);Quad gr{},fr{};for(int i=0;i<int(sr*.8);++i){double t=i/sr,m=0,x=0;for(int b=0;b<4;++b){m+=main[b]*std::sin(2*pi*hz[b]*t);x+=side[b]*std::sin(2*pi*hz[b]*t);}x*=std::fmod(t,.4)<.08;e.tick(m,m,x,x,true);for(int b=0;b<count;++b){gr[b]=std::max(gr[b],-e.effectiveReduction(b));fr[b]=std::max(fr[b],-e.focusReduction(b));}}for(int b=0;b<count;++b)check(gr[b]>1&&fr[b]>1,"each learned band actually attenuates");std::cout<<"PASS "<<sr<<" Hz "<<count<<" bands: all occupied bands learned, active GR and focus\n";}
+  auto strong=capture(48000,4,cross,main,side,false);auto g=recommend(strong->data,&strong->profile,cross,4);for(int b=0;b<4;++b)check(g.bands[b].selected,"sustained four bands");auto plan=planFocus(strong->profile,g,cross,4);adjustFocusStrength(plan,Strength::Heavy);
+  auto weakMain=main;weakMain[2]=.05;auto weak=capture(48000,4,cross,weakMain,side,false);auto w=recommend(weak->data,&weak->profile,cross,4);auto wp=planFocus(weak->profile,w,cross,4);adjustFocusStrength(wp,Strength::Heavy);check(wp[2].hz>0&&plan[2].depth>wp[2].depth+6,"heavy depth responds to actual main overlap");std::cout<<"PASS Heavy same trigger, strong vs weak 1500 Hz overlap: "<<plan[2].depth<<" / "<<(wp[2].hz>0?wp[2].depth:0)<<" dB planned cut\n";
+  auto displaced=capture(48000,4,cross,main,side,false,{},true);auto d=recommend(displaced->data,&displaced->profile,cross,4);check(d.status==GuessStatus::NoOverlap,"different peaks within same bands not arbitrarily ducked");
+  auto sparse=capture(48000,4,cross,main,{.34,0,0,0},true);auto sg=recommend(sparse->data,&sparse->profile,cross,4);check(sg.bands[0].selected&&!sg.bands[1].selected&&!sg.bands[2].selected&&!sg.bands[3].selected,"only meaningful occupied intersection selected");std::cout<<"PASS same-band nonoverlap and single-conflict rejection of empty bands\n";
+}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

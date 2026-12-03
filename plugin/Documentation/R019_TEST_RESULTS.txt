@@ -1,0 +1,67 @@
+Internal ctest changing into directory: /tmp/rd019-build
+Test project /tmp/rd019-build
+      Start  6: mb4_focus
+      Start  9: mb4_r013
+      Start  7: mb4_r009
+      Start  3: mb4_learn
+      Start  1: mb4_dsp
+ 1/12 Test  #1: mb4_dsp ..........................   Passed    4.93 sec
+      Start  4: mb4_r006
+ 2/12 Test  #3: mb4_learn ........................   Passed    5.14 sec
+      Start  2: mb4_telemetry
+ 3/12 Test  #2: mb4_telemetry ....................   Passed    0.32 sec
+      Start  8: mb4_auto
+ 4/12 Test  #8: mb4_auto .........................   Passed    0.28 sec
+      Start 10: mb4_brand
+ 5/12 Test #10: mb4_brand ........................   Passed    0.00 sec
+      Start  5: mb4_ui_contract
+ 6/12 Test  #5: mb4_ui_contract ..................   Passed    0.01 sec
+      Start 11: mb4_r019
+ 7/12 Test #11: mb4_r019 .........................   Passed    0.93 sec
+      Start 12: mb4_flat_focus
+ 8/12 Test  #4: mb4_r006 .........................   Passed    2.98 sec
+ 9/12 Test #12: mb4_flat_focus ...................   Passed    1.37 sec
+10/12 Test  #7: mb4_r009 .........................   Passed   11.41 sec
+11/12 Test  #9: mb4_r013 .........................   Passed   17.06 sec
+12/12 Test  #6: mb4_focus ........................   Passed   20.42 sec
+
+100% tests passed, 0 tests failed out of 12
+
+Total Test time (real) =  20.43 sec
+
+Focused test output:
+region 87.7016 Hz score=1.08662 width=58.5938 mass=0.234454
+region 241 Hz score=1 width=0 mass=0.0991409
+region 1499.97 Hz score=0.668652 width=35.1562 mass=0.144627
+region 6498.76 Hz score=0.588771 width=46.875 mass=0.138768
+PASS 1 bands: 1 focus regions; bass retained; crossovers 120 800 4000
+PASS 2 bands: 2 focus regions; bass retained; crossovers 120 418 4000
+PASS 3 bands: 3 focus regions; bass retained; crossovers 142 800 2200
+PASS 4 bands: 4 focus regions; bass retained; crossovers 142 418 2200
+PASS two bass targets separated by crossover 147 Hz
+PASS narrow nonoverlap and genuine single candidate
+PASS long learning FFT at 44100 Hz / bin spacing 2.69165 Hz: 65 / 105 / 241 Hz resolved
+PASS long learning FFT at 48000 Hz / bin spacing 2.92969 Hz: 65 / 105 / 241 Hz resolved
+PASS long learning FFT at 96000 Hz / bin spacing 5.85938 Hz: 65 / 105 / 241 Hz resolved
+PASS long learning FFT at 192000 Hz / bin spacing 11.7188 Hz: 65 / 105 / 241 Hz resolved
+audio calibrated 89 Hz depth 8.04179
+audio calibrated 241 Hz depth 24.5
+PASS generated audio two-pass calibration of two bass conflicts
+PASS 44100 Hz: measured flat floor, 12-120 dB depth, real engine and automation
+PASS 48000 Hz: measured flat floor, 12-120 dB depth, real engine and automation
+PASS 96000 Hz: measured flat floor, 12-120 dB depth, real engine and automation
+PASS 192000 Hz: measured flat floor, 12-120 dB depth, real engine and automation
+
+test_native_write_contract (__main__.Tests.test_native_write_contract) ... ok
+test_no_old_revision_lookup (__main__.Tests.test_no_old_revision_lookup) ... ok
+test_staging_and_registration (__main__.Tests.test_staging_and_registration) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.005s
+
+OK
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.001s
+
+OK

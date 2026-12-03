@@ -1,0 +1,7 @@
+/deps/
+/build-*/
+/dist/
+/previous-plugins/
+/BUILD_LOG.txt
+__pycache__/
+*.pyc

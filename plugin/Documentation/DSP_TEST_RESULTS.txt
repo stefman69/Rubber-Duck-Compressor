@@ -1,0 +1,63 @@
+R004 GCC 14.2 Release standalone tests
++ cmake -S /mnt/data/MB4_R004 -B /mnt/data/MB4_R004/build-dsp -G Ninja -DCMAKE_BUILD_TYPE=Release -DMB4_PLUGIN=OFF
+-- The C compiler identification is GNU 14.2.0
+-- The CXX compiler identification is GNU 14.2.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Configuring done (0.3s)
+-- Generating done (0.0s)
+-- Build files have been written to: /mnt/data/MB4_R004/build-dsp
++ cmake --build /mnt/data/MB4_R004/build-dsp --config Release --target mb4_tests mb4_telemetry_tests
+[1/4] Building CXX object CMakeFiles/mb4_telemetry_tests.dir/Tests/telemetry.cpp.o
+[2/4] Building CXX object CMakeFiles/mb4_tests.dir/Tests/test.cpp.o
+[3/4] Linking CXX executable mb4_telemetry_tests
+[4/4] Linking CXX executable mb4_tests
++ ctest --test-dir /mnt/data/MB4_R004/build-dsp -C Release --output-on-failure
+Internal ctest changing into directory: /mnt/data/MB4_R004/build-dsp
+Test project /mnt/data/MB4_R004/build-dsp
+    Start 1: mb4_dsp
+1/2 Test #1: mb4_dsp ..........................   Passed    1.80 sec
+    Start 2: mb4_telemetry
+2/2 Test #2: mb4_telemetry ....................   Passed    0.23 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =   2.03 sec
+
+PASS static curve, soft knee, range
+PASS crossover magnitude 156 measurements; worst dB=0.000000
+PASS 10ms attack, 100ms release, -15dB external gain, isolation, no leakage
+PASS frequency selective external RMS detector; 50Hz GR=-11.498878 dB
+PASS band bypass preserves crossover reconstruction
+PASS solo and 50 percent amplitude-domain wet/dry
+PASS master 0/50/100 percent mix, phase alignment, +/- output trim, and 10ms automation smoothing at four sample rates
+PASS solo audition retained at master 0 percent
+PASS randomized signal, crossover and sidechain switching; peak=1.685492
+PASS ALL DSP TESTS
+PASS effective GR, detector audition/exit and stereo FFT amplitude at four rates
+PASS filtered detector listen for all four bands
+PASS six mono/stereo bus arrangements, no-sidechain and mono/stereo sidechain
+PASS meter values, FFT frame queue saturation/recovery, concurrent transfer
+PASS R004 sidechain FFT separation, aux peak/status, detector levels, audible ducking, unity ratio, disconnect at four rates
+PASS crossover graph log mapping
+PASS ALL TELEMETRY TESTS
+ASan/UBSan telemetry:
+PASS effective GR, detector audition/exit and stereo FFT amplitude at four rates
+PASS filtered detector listen for all four bands
+PASS six mono/stereo bus arrangements, no-sidechain and mono/stereo sidechain
+PASS meter values, FFT frame queue saturation/recovery, concurrent transfer
+PASS R004 sidechain FFT separation, aux peak/status, detector levels, audible ducking, unity ratio, disconnect at four rates
+PASS crossover graph log mapping
+PASS ALL TELEMETRY TESTS
+Native R004 unavailable: git ls-remote failed DNS; R003 user-confirmed host baseline only.

@@ -1,0 +1,41 @@
+Internal ctest changing into directory: /tmp/rd019-build
+Test project /tmp/rd019-build
+      Start  1: mb4_dsp
+      Start  2: mb4_telemetry
+      Start  3: mb4_learn
+      Start  4: mb4_r006
+      Start  5: mb4_ui_contract
+ 1/11 Test  #5: mb4_ui_contract ..................   Passed    0.01 sec
+      Start  6: mb4_focus
+ 2/11 Test  #2: mb4_telemetry ....................   Passed    0.48 sec
+      Start  7: mb4_r009
+ 3/11 Test  #4: mb4_r006 .........................   Passed    2.06 sec
+      Start  8: mb4_auto
+ 4/11 Test  #8: mb4_auto .........................   Passed    0.31 sec
+      Start  9: mb4_r013
+ 5/11 Test  #1: mb4_dsp ..........................   Passed    3.81 sec
+      Start 10: mb4_brand
+ 6/11 Test #10: mb4_brand ........................   Passed    0.03 sec
+      Start 11: mb4_r019
+ 7/11 Test #11: mb4_r019 .........................   Passed    0.00 sec
+ 8/11 Test  #3: mb4_learn ........................   Passed    5.99 sec
+ 9/11 Test  #7: mb4_r009 .........................   Passed    8.60 sec
+10/11 Test  #9: mb4_r013 .........................   Passed   12.66 sec
+11/11 Test  #6: mb4_focus ........................   Passed   15.76 sec
+
+100% tests passed, 0 tests failed out of 11
+
+Total Test time (real) =  15.79 sec
+region 87.7016 Hz score=1.08662 width=58.5938 mass=0.234454
+region 241 Hz score=1 width=0 mass=0.0991409
+region 1499.97 Hz score=0.668652 width=35.1562 mass=0.144627
+region 6498.76 Hz score=0.588771 width=46.875 mass=0.138768
+PASS 1 bands: 1 focus regions; bass retained; crossovers 120 800 4000
+PASS 2 bands: 2 focus regions; bass retained; crossovers 120 418 4000
+PASS 3 bands: 3 focus regions; bass retained; crossovers 142 800 2200
+PASS 4 bands: 4 focus regions; bass retained; crossovers 142 418 2200
+PASS two bass targets separated by crossover 147 Hz
+PASS narrow nonoverlap and genuine single candidate
+audio calibrated 83 Hz depth 12.3086
+audio calibrated 241 Hz depth 24.5
+PASS generated audio two-pass calibration of two bass conflicts

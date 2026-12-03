@@ -1,0 +1,33 @@
+R017 standalone C++ tests: 512 KiB stack limit, Linux, two batches
+Internal ctest changing into directory: /tmp/rd017-build
+Test project /tmp/rd017-build
+      Start  1: mb4_dsp
+ 1/10 Test  #1: mb4_dsp ..........................   Passed    1.85 sec
+      Start  2: mb4_telemetry
+ 2/10 Test  #2: mb4_telemetry ....................   Passed    0.25 sec
+      Start  3: mb4_learn
+ 3/10 Test  #3: mb4_learn ........................   Passed    3.24 sec
+      Start  4: mb4_r006
+ 4/10 Test  #4: mb4_r006 .........................   Passed    1.46 sec
+      Start  5: mb4_ui_contract
+ 5/10 Test  #5: mb4_ui_contract ..................   Passed    0.01 sec
+      Start  6: mb4_focus
+ 6/10 Test  #6: mb4_focus ........................   Passed   13.33 sec
+      Start  7: mb4_r009
+ 7/10 Test  #7: mb4_r009 .........................   Passed    5.73 sec
+      Start  8: mb4_auto
+ 8/10 Test  #8: mb4_auto .........................   Passed    0.22 sec
+Internal ctest changing into directory: /tmp/rd017-build
+Test project /tmp/rd017-build
+    Start  9: mb4_r013
+1/2 Test  #9: mb4_r013 .........................   Passed   11.10 sec
+    Start 10: mb4_brand
+2/2 Test #10: mb4_brand ........................   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =  11.10 sec
+PASS 10/10 standalone tests across the two batches
+PASS R016 DSP and MB4Dynamics.cpp byte-identical
+PASS staged bundle name, artwork/font files, PE x64 signature, legacy backup using uploaded R016 binary as a fixture
+R017 native smoke code not executed locally (Windows required).

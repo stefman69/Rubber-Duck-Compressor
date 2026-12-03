@@ -1,0 +1,90 @@
+R024 portable Linux Release build; stack limited to 512 KiB.
+Internal ctest changing into directory: /tmp/rd24/build
+Test project /tmp/rd24/build
+      Start  1: mb4_dsp
+      Start  2: mb4_telemetry
+      Start  3: mb4_learn
+      Start  4: mb4_r006
+      Start  5: mb4_ui_contract
+ 1/16 Test  #5: mb4_ui_contract ..................   Passed    0.01 sec
+      Start  6: mb4_focus
+ 2/16 Test  #2: mb4_telemetry ....................   Passed    0.47 sec
+      Start  7: mb4_r009
+ 3/16 Test  #1: mb4_dsp ..........................   Passed    4.29 sec
+      Start  8: mb4_auto
+ 4/16 Test  #4: mb4_r006 .........................   Passed    4.37 sec
+      Start  9: mb4_r013
+ 5/16 Test  #8: mb4_auto .........................   Passed    0.60 sec
+      Start 10: mb4_brand
+ 6/16 Test #10: mb4_brand ........................   Passed    0.01 sec
+      Start 11: mb4_r019
+ 7/16 Test #11: mb4_r019 .........................   Passed    1.46 sec
+      Start 12: mb4_flat_focus
+ 8/16 Test  #3: mb4_learn ........................   Passed    7.62 sec
+      Start 13: mb4_rounded_focus
+ 9/16 Test #12: mb4_flat_focus ...................   Passed    1.86 sec
+      Start 14: mb4_r021
+10/16 Test #14: mb4_r021 .........................   Passed    0.70 sec
+      Start 15: mb4_r022
+11/16 Test #13: mb4_rounded_focus ................   Passed    2.48 sec
+      Start 16: mb4_r023
+12/16 Test #15: mb4_r022 .........................   Passed    2.46 sec
+13/16 Test #16: mb4_r023 .........................   Passed    1.53 sec
+14/16 Test  #7: mb4_r009 .........................   Passed   12.99 sec
+15/16 Test  #6: mb4_focus ........................   Passed   20.39 sec
+16/16 Test  #9: mb4_r013 .........................   Passed   16.80 sec
+
+100% tests passed, 0 tests failed out of 16
+
+Total Test time (real) =  21.17 sec
+
+Updated UI/auto tests recompiled and rerun:
+Internal ctest changing into directory: /tmp/rd24/build
+UpdateCTestConfiguration  from :/tmp/rd24/build/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/tmp/rd24/build/DartConfiguration.tcl
+Test project /tmp/rd24/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 5
+    Start 5: mb4_ui_contract
+
+5: Test command: /tmp/rd24/build/mb4_ui_contract_tests
+5: Working Directory: /tmp/rd24/build
+5: Test timeout computed to be: 10000000
+5: PASS R024 clean top, no purple plaques, late porcelain floor and readable ticks (mock)
+5: PASS R013 multi-band host parameter application for 1-4 bands (mock)
+5: PASS R012 transport stop/resume, trim-safe auto apply, heavy selection; R011 stopped-open startup / headless internal learning / external recalibration / manual edits / strength selector
+5: PASS actual Editor.h manual detector handlers, nested submenu tags, 1-4 visible controls, learned parameter application and host notification sequence, focus toggle/menu/learning (mock adapter)
+1/2 Test #5: mb4_ui_contract ..................   Passed    0.01 sec
+test 8
+    Start 8: mb4_auto
+
+8: Test command: /tmp/rd24/build/mb4_auto_tests
+8: Working Directory: /tmp/rd24/build
+8: Test timeout computed to be: 10000000
+8: PASS R024 modest strength reduction with unchanged width/center
+8: PASS internal predicted reduction 2.5994 dB
+8: PASS internal predicted reduction 5.19879 dB
+8: PASS internal predicted reduction 8.31807 dB
+8: PASS internal predicted reduction 14.2967 dB
+8: PASS actual four-band internal audio learns all occupied bands
+8: PASS real main-only audio attenuation 1.87523 dB
+8: PASS real main-only audio attenuation 3.76544 dB
+8: PASS real main-only audio attenuation 5.87803 dB
+8: PASS real main-only audio attenuation 9.43848 dB
+8: PASS preference persistence on/off, route generation, silence/level/brief event rejection, one-shot spectral source change at four rates
+2/2 Test #8: mb4_auto .........................   Passed    0.23 sec
+
+The following tests passed:
+	mb4_ui_contract
+	mb4_auto
+
+100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =   0.24 sec
+
+Python packaging: 3/3 passed. Mouse adapter: 1/1 passed. Native Windows build/render not executed.

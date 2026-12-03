@@ -1,0 +1,63 @@
+R022 clean Release C++ regression, Linux GCC, stack limit 512 KiB
+Internal ctest changing into directory: /tmp/rd22/build
+Test project /tmp/rd22/build
+      Start  1: mb4_dsp
+      Start  2: mb4_telemetry
+      Start  3: mb4_learn
+      Start  4: mb4_r006
+ 1/15 Test  #2: mb4_telemetry ....................   Passed    0.27 sec
+      Start  5: mb4_ui_contract
+ 2/15 Test  #5: mb4_ui_contract ..................   Passed    0.01 sec
+      Start  6: mb4_focus
+ 3/15 Test  #4: mb4_r006 .........................   Passed    2.68 sec
+      Start  7: mb4_r009
+ 4/15 Test  #1: mb4_dsp ..........................   Passed    2.90 sec
+      Start  8: mb4_auto
+ 5/15 Test  #8: mb4_auto .........................   Passed    0.40 sec
+      Start  9: mb4_r013
+ 6/15 Test  #3: mb4_learn ........................   Passed    5.68 sec
+      Start 10: mb4_brand
+ 7/15 Test #10: mb4_brand ........................   Passed    0.03 sec
+      Start 11: mb4_r019
+ 8/15 Test #11: mb4_r019 .........................   Passed    1.65 sec
+      Start 12: mb4_flat_focus
+ 9/15 Test #12: mb4_flat_focus ...................   Passed    2.36 sec
+      Start 13: mb4_rounded_focus
+10/15 Test #13: mb4_rounded_focus ................   Passed    2.99 sec
+      Start 14: mb4_r021
+11/15 Test #14: mb4_r021 .........................   Passed    0.72 sec
+      Start 15: mb4_r022
+12/15 Test  #7: mb4_r009 .........................   Passed   12.60 sec
+13/15 Test #15: mb4_r022 .........................   Passed    2.40 sec
+14/15 Test  #9: mb4_r013 .........................   Passed   21.09 sec
+15/15 Test  #6: mb4_focus ........................   Passed   24.99 sec
+
+100% tests passed, 0 tests failed out of 15
+
+Total Test time (real) =  25.27 sec
+
+Expanded R022 test run (includes full two-pass capture)
+PASS 44100 Hz rate: target 65 Hz, center 81, width 0.987734, Q 1.4, actual -38.0328 dB
+PASS 44100 Hz rate: target 105 Hz, center 81, width 0.987734, Q 1.4, actual -36.4567 dB
+PASS 48000 Hz rate: target 65 Hz, center 81, width 1.00574, Q 1.4, actual -38.1389 dB
+PASS 48000 Hz rate: target 105 Hz, center 81, width 1.00574, Q 1.4, actual -36.5931 dB
+PASS 96000 Hz rate: target 65 Hz, center 81, width 1.0413, Q 1.35, actual -38.3445 dB
+PASS 96000 Hz rate: target 105 Hz, center 81, width 1.0413, Q 1.35, actual -36.8806 dB
+PASS 192000 Hz rate: target 65 Hz, center 80, width 1.25337, Q 1.1, actual -39.5875 dB
+PASS 192000 Hz rate: target 105 Hz, center 80, width 1.25337, Q 1.1, actual -37.8119 dB
+PASS actual two-pass 65/105 Hz combined / 1500 Hz independent: 82 Hz, width 0.915143 oct, threshold -56.3 dB
+
+test_native_write_contract (__main__.Tests.test_native_write_contract) ... ok
+test_no_old_revision_lookup (__main__.Tests.test_no_old_revision_lookup) ... ok
+test_staging_and_registration (__main__.Tests.test_staging_and_registration) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.008s
+
+OK
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.002s
+
+OK
+Native Windows and DAW tests: pending. Engine, wrapper and artwork byte-identical to R021; Editor.h only revision label changed.

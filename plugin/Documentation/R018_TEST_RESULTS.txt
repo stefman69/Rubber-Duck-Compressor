@@ -1,0 +1,31 @@
+R018 clean standalone CMake/Ninja build; CTest at 512 KiB stack:
+Internal ctest changing into directory: /mnt/data/Rubber Duck R018/build-dsp
+Test project /mnt/data/Rubber Duck R018/build-dsp
+      Start  1: mb4_dsp
+ 1/10 Test  #1: mb4_dsp ..........................   Passed    1.94 sec
+      Start  2: mb4_telemetry
+ 2/10 Test  #2: mb4_telemetry ....................   Passed    0.24 sec
+      Start  3: mb4_learn
+ 3/10 Test  #3: mb4_learn ........................   Passed    3.48 sec
+      Start  4: mb4_r006
+ 4/10 Test  #4: mb4_r006 .........................   Passed    1.48 sec
+      Start  5: mb4_ui_contract
+ 5/10 Test  #5: mb4_ui_contract ..................   Passed    0.01 sec
+      Start  6: mb4_focus
+ 6/10 Test  #6: mb4_focus ........................   Passed   13.33 sec
+      Start  7: mb4_r009
+ 7/10 Test  #7: mb4_r009 .........................   Passed    5.70 sec
+      Start  8: mb4_auto
+ 8/10 Test  #8: mb4_auto .........................   Passed    0.23 sec
+      Start  9: mb4_r013
+ 9/10 Test  #9: mb4_r013 .........................   Passed   11.00 sec
+      Start 10: mb4_brand
+10/10 Test #10: mb4_brand ........................   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 10
+
+Total Test time (real) =  37.40 sec
+
+PASS three portable packaging tests (mock Windows APIs): staged x64 bundle without embedded art, exact resource update argument order/languages, rollback, mismatch rejection, no old dependency lookup, validate before install.
+PASS byte-identical DSP, wrapper and artwork; editor changed only revision label.
+Windows native resource update/readback and factory/editor smoke remain pending on Windows.

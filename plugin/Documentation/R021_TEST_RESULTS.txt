@@ -1,0 +1,75 @@
+R021 regression tests — Linux GCC, Release, 512 KiB stack
+Internal ctest changing into directory: /tmp/r021/build
+Test project /tmp/r021/build
+      Start  6: mb4_focus
+      Start  9: mb4_r013
+      Start  7: mb4_r009
+      Start  3: mb4_learn
+      Start  1: mb4_dsp
+ 1/14 Test  #1: mb4_dsp ..........................   Passed    4.20 sec
+      Start  4: mb4_r006
+ 2/14 Test  #3: mb4_learn ........................   Passed    7.26 sec
+      Start 13: mb4_rounded_focus
+ 3/14 Test  #4: mb4_r006 .........................   Passed    3.16 sec
+      Start 12: mb4_flat_focus
+ 4/14 Test #12: mb4_flat_focus ...................   Passed    1.89 sec
+      Start 11: mb4_r019
+ 5/14 Test #13: mb4_rounded_focus ................   Passed    2.34 sec
+      Start  2: mb4_telemetry
+ 6/14 Test  #2: mb4_telemetry ....................   Passed    0.62 sec
+      Start  8: mb4_auto
+ 7/14 Test  #8: mb4_auto .........................   Passed    0.50 sec
+      Start  5: mb4_ui_contract
+ 8/14 Test  #5: mb4_ui_contract ..................   Passed    0.02 sec
+      Start 10: mb4_brand
+ 9/14 Test #10: mb4_brand ........................   Passed    0.01 sec
+      Start 14: mb4_r021
+10/14 Test #14: mb4_r021 .........................   Passed    0.65 sec
+11/14 Test #11: mb4_r019 .........................   Passed    2.15 sec
+12/14 Test  #7: mb4_r009 .........................   Passed   13.17 sec
+13/14 Test  #9: mb4_r013 .........................   Passed   15.77 sec
+14/14 Test  #6: mb4_focus ........................   Passed   20.84 sec
+
+100% tests passed, 0 tests failed out of 14
+
+Total Test time (real) =  20.84 sec
+
+Focused broad bass test:
+PASS 44100 Hz: broad focus 79 Hz; Aggressive 35.5155 dB / 1 oct; Heavy 60.8837 dB / 1.15 oct; measured edge at 108.668 Hz -53.4319 dB
+PASS 48000 Hz: broad focus 79 Hz; Aggressive 35.4758 dB / 1 oct; Heavy 60.8156 dB / 1.15 oct; measured edge at 108.668 Hz -53.3827 dB
+PASS 96000 Hz: broad focus 80 Hz; Aggressive 35.4762 dB / 1 oct; Heavy 60.8164 dB / 1.15 oct; measured edge at 110.043 Hz -53.3572 dB
+PASS 192000 Hz: broad focus 78 Hz; Aggressive 36.2832 dB / 1 oct; Heavy 62.1997 dB / 1.15 oct; measured edge at 107.292 Hz -54.5562 dB
+
+Full generated audio learning:
+region 87.4933 Hz score=2.04804 width=70.3125 mass=0.321094
+region 241 Hz score=1 width=0 mass=0.0991409
+region 1499.97 Hz score=0.668652 width=35.1562 mass=0.144627
+region 6498.76 Hz score=0.588771 width=46.875 mass=0.138768
+PASS 1 bands: 1 focus regions; bass retained; crossovers 120 800 4000
+PASS 2 bands: 2 focus regions; bass retained; crossovers 120 418 4000
+PASS 3 bands: 3 focus regions; bass retained; crossovers 142 800 2200
+PASS 4 bands: 4 focus regions; bass retained; crossovers 142 418 2200
+PASS two bass targets separated by crossover 150 Hz
+PASS narrow nonoverlap and genuine single candidate
+PASS long learning FFT at 44100 Hz / bin spacing 2.69165 Hz: 65 / 105 / 241 Hz resolved
+PASS long learning FFT at 48000 Hz / bin spacing 2.92969 Hz: 65 / 105 / 241 Hz resolved
+PASS long learning FFT at 96000 Hz / bin spacing 5.85938 Hz: 65 / 105 / 241 Hz resolved
+PASS long learning FFT at 192000 Hz / bin spacing 11.7188 Hz: 65 / 105 / 241 Hz resolved
+audio calibrated 89 Hz depth 24.5695 dB width 0.380254 oct
+audio calibrated 241 Hz depth 24.5 dB width 0 oct
+PASS generated audio two-pass calibration of two bass conflicts
+
+test_native_write_contract (__main__.Tests.test_native_write_contract) ... ok
+test_no_old_revision_lookup (__main__.Tests.test_no_old_revision_lookup) ... ok
+test_staging_and_registration (__main__.Tests.test_staging_and_registration) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.006s
+
+OK
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.002s
+
+OK
+Native Windows / Waveform testing not performed here.

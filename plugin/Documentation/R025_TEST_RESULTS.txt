@@ -1,0 +1,470 @@
+R025 portable validation, GCC Release, 512 KiB stack, 2026-12-02
+Native Windows smoke test not executed; builder retains native validation.
+Existing test fixtures explicitly set the independent focus threshold/ratio equal to their old band values; existing test assertions preserved.
+
+Internal ctest changing into directory: /tmp/rd25/build
+Test project /tmp/rd25/build
+      Start  1: mb4_dsp
+      Start  2: mb4_telemetry
+      Start  3: mb4_learn
+      Start  4: mb4_r006
+      Start  5: mb4_ui_contract
+ 1/17 Test  #5: mb4_ui_contract ..................   Passed    0.03 sec
+      Start  6: mb4_focus
+ 2/17 Test  #2: mb4_telemetry ....................   Passed    0.31 sec
+      Start  7: mb4_r009
+ 3/17 Test  #4: mb4_r006 .........................   Passed    1.92 sec
+      Start  8: mb4_auto
+ 4/17 Test  #8: mb4_auto .........................   Passed    0.54 sec
+      Start  9: mb4_r013
+ 5/17 Test  #1: mb4_dsp ..........................   Passed    3.12 sec
+      Start 10: mb4_brand
+ 6/17 Test #10: mb4_brand ........................   Passed    0.01 sec
+      Start 11: mb4_r019
+ 7/17 Test #11: mb4_r019 .........................   Passed    1.13 sec
+      Start 12: mb4_flat_focus
+ 8/17 Test  #3: mb4_learn ........................   Passed    4.75 sec
+      Start 13: mb4_rounded_focus
+ 9/17 Test #12: mb4_flat_focus ...................   Passed    1.48 sec
+      Start 14: mb4_r021
+10/17 Test #14: mb4_r021 .........................   Passed    0.38 sec
+      Start 15: mb4_r022
+11/17 Test #13: mb4_rounded_focus ................   Passed    1.87 sec
+      Start 16: mb4_r023
+12/17 Test #16: mb4_r023 .........................   Passed    1.12 sec
+      Start 17: mb4_r025
+13/17 Test #15: mb4_r022 .........................   Passed    1.73 sec
+14/17 Test  #7: mb4_r009 .........................   Passed    8.79 sec
+15/17 Test #17: mb4_r025 .........................   Passed    7.88 sec
+16/17 Test  #9: mb4_r013 .........................   Passed   13.78 sec
+17/17 Test  #6: mb4_focus ........................   Passed   17.02 sec
+
+100% tests passed, 0 tests failed out of 17
+
+Total Test time (real) =  17.06 sec
+
+Start testing: Dec 02 23:20 UTC
+----------------------------------------------------------
+5/17 Testing: mb4_ui_contract
+5/17 Test: mb4_ui_contract
+Command: "/tmp/rd25/build/mb4_ui_contract_tests"
+Directory: /tmp/rd25/build
+"mb4_ui_contract" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS R024 clean top, no purple plaques, late porcelain floor and readable ticks (mock)
+PASS R013 multi-band host parameter application for 1-4 bands (mock)
+PASS R012 transport stop/resume, trim-safe auto apply, heavy selection; R011 stopped-open startup / headless internal learning / external recalibration / manual edits / strength selector
+PASS actual Editor.h manual detector handlers, nested submenu tags, 1-4 visible controls, learned parameter application and host notification sequence, focus toggle/menu/learning (mock adapter)
+<end of output>
+Test time =   0.03 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_ui_contract" end time: Dec 02 23:20 UTC
+"mb4_ui_contract" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/17 Testing: mb4_telemetry
+2/17 Test: mb4_telemetry
+Command: "/tmp/rd25/build/mb4_telemetry_tests"
+Directory: /tmp/rd25/build
+"mb4_telemetry" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS effective GR, detector audition/exit and stereo FFT amplitude at four rates
+PASS filtered detector listen for all four bands
+PASS six mono/stereo bus arrangements, no-sidechain and mono/stereo sidechain
+PASS meter values, FFT frame queue saturation/recovery, concurrent transfer
+PASS R004 sidechain FFT separation, aux peak/status, detector levels, audible ducking, unity ratio, disconnect at four rates
+PASS crossover graph log mapping
+PASS ALL TELEMETRY TESTS
+<end of output>
+Test time =   0.31 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_telemetry" end time: Dec 02 23:20 UTC
+"mb4_telemetry" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/17 Testing: mb4_r006
+4/17 Test: mb4_r006
+Command: "/tmp/rd25/build/mb4_r006_tests"
+Directory: /tmp/rd25/build
+"mb4_r006" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS 44100 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+PASS 48000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+PASS 96000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+PASS 192000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+PASS two-pass learning: crossovers 120 / 330 / 2550 Hz, 2 bands, 10.5916 dB measured peak ducking
+PASS 1-3 band learner / static graph controls / actual synchronized output FFT
+<end of output>
+Test time =   1.92 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_r006" end time: Dec 02 23:20 UTC
+"mb4_r006" time elapsed: 00:00:01
+----------------------------------------------------------
+
+8/17 Testing: mb4_auto
+8/17 Test: mb4_auto
+Command: "/tmp/rd25/build/mb4_auto_tests"
+Directory: /tmp/rd25/build
+"mb4_auto" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS R024 modest strength reduction with unchanged width/center
+PASS internal predicted reduction 2.5994 dB
+PASS internal predicted reduction 5.19879 dB
+PASS internal predicted reduction 8.31807 dB
+PASS internal predicted reduction 14.2967 dB
+PASS actual four-band internal audio learns all occupied bands
+PASS real main-only audio attenuation 1.87523 dB
+PASS real main-only audio attenuation 3.76544 dB
+PASS real main-only audio attenuation 5.87803 dB
+PASS real main-only audio attenuation 9.43848 dB
+PASS preference persistence on/off, route generation, silence/level/brief event rejection, one-shot spectral source change at four rates
+<end of output>
+Test time =   0.54 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_auto" end time: Dec 02 23:20 UTC
+"mb4_auto" time elapsed: 00:00:00
+----------------------------------------------------------
+
+1/17 Testing: mb4_dsp
+1/17 Test: mb4_dsp
+Command: "/tmp/rd25/build/mb4_tests"
+Directory: /tmp/rd25/build
+"mb4_dsp" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS static curve, soft knee, range
+PASS crossover magnitude 156 measurements; worst dB=0.000000
+PASS 10ms attack, 100ms release, -15dB external gain, isolation, no leakage
+PASS frequency selective external RMS detector; 50Hz GR=-11.498878 dB
+PASS band bypass preserves crossover reconstruction
+PASS solo and 50 percent amplitude-domain wet/dry
+PASS master 0/50/100 percent mix, phase alignment, +/- output trim, and 10ms automation smoothing at four sample rates
+PASS solo audition retained at master 0 percent
+PASS randomized signal, crossover and sidechain switching; peak=1.685492
+PASS ALL DSP TESTS
+<end of output>
+Test time =   3.12 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_dsp" end time: Dec 02 23:20 UTC
+"mb4_dsp" time elapsed: 00:00:03
+----------------------------------------------------------
+
+10/17 Testing: mb4_brand
+10/17 Test: mb4_brand
+Command: "/tmp/rd25/build/mb4_brand_tests"
+Directory: /tmp/rd25/build
+"mb4_brand" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS R015 bounded soap bubble bobbing / stop reset / embedded artwork
+PASS R016 connected foam height / peak density / accent layer / water anchoring / bounded budget
+PASS R019 gap-dependent foam and bounded translucent clusters
+PASS UI-only duck inertia / bounded rocking / reset / preference / embedded asset
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_brand" end time: Dec 02 23:20 UTC
+"mb4_brand" time elapsed: 00:00:00
+----------------------------------------------------------
+
+11/17 Testing: mb4_r019
+11/17 Test: mb4_r019
+Command: "/tmp/rd25/build/mb4_r019_tests"
+Directory: /tmp/rd25/build
+"mb4_r019" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+region 87.4933 Hz score=2.04804 width=70.3125 mass=0.321094
+region 241 Hz score=1 width=0 mass=0.0991409
+region 1499.97 Hz score=0.668652 width=35.1562 mass=0.144627
+region 6498.76 Hz score=0.588771 width=46.875 mass=0.138768
+PASS 1 bands: 1 focus regions; bass retained; crossovers 120 800 4000
+PASS 2 bands: 2 focus regions; bass retained; crossovers 120 418 4000
+PASS 3 bands: 3 focus regions; bass retained; crossovers 203 800 2200
+PASS 4 bands: 4 focus regions; bass retained; crossovers 203 418 2200
+PASS two bass targets separated by crossover 203 Hz
+PASS narrow nonoverlap and genuine single candidate
+PASS long learning FFT at 44100 Hz / bin spacing 2.69165 Hz: 65 / 105 / 241 Hz resolved
+PASS long learning FFT at 48000 Hz / bin spacing 2.92969 Hz: 65 / 105 / 241 Hz resolved
+PASS long learning FFT at 96000 Hz / bin spacing 5.85938 Hz: 65 / 105 / 241 Hz resolved
+PASS long learning FFT at 192000 Hz / bin spacing 11.7188 Hz: 65 / 105 / 241 Hz resolved
+audio calibrated 89 Hz depth 22.4636 dB width 0.380254 oct
+audio calibrated 241 Hz depth 22.4 dB width 0 oct
+PASS generated audio two-pass calibration of two bass conflicts
+<end of output>
+Test time =   1.13 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_r019" end time: Dec 02 23:20 UTC
+"mb4_r019" time elapsed: 00:00:01
+----------------------------------------------------------
+
+3/17 Testing: mb4_learn
+3/17 Test: mb4_learn
+Command: "/tmp/rd25/build/mb4_learn_tests"
+Directory: /tmp/rd25/build
+"mb4_learn" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS 44100 Hz transient primary/secondary ranking and independent weaker-band decision
+PASS 48000 Hz transient primary/secondary ranking and independent weaker-band decision
+PASS 96000 Hz transient primary/secondary ranking and independent weaker-band decision
+PASS 192000 Hz transient primary/secondary ranking and independent weaker-band decision
+PASS sustained/no overlap/no signal/manual edit guard
+PASS one-shot capture
+<end of output>
+Test time =   4.75 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_learn" end time: Dec 02 23:20 UTC
+"mb4_learn" time elapsed: 00:00:04
+----------------------------------------------------------
+
+12/17 Testing: mb4_flat_focus
+12/17 Test: mb4_flat_focus
+Command: "/tmp/rd25/build/mb4_flat_focus_tests"
+Directory: /tmp/rd25/build
+"mb4_flat_focus" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS 44100 Hz: measured flat floor, 12-120 dB depth, real engine and automation
+PASS 48000 Hz: measured flat floor, 12-120 dB depth, real engine and automation
+PASS 96000 Hz: measured flat floor, 12-120 dB depth, real engine and automation
+PASS 192000 Hz: measured flat floor, 12-120 dB depth, real engine and automation
+<end of output>
+Test time =   1.48 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_flat_focus" end time: Dec 02 23:20 UTC
+"mb4_flat_focus" time elapsed: 00:00:01
+----------------------------------------------------------
+
+14/17 Testing: mb4_r021
+14/17 Test: mb4_r021
+Command: "/tmp/rd25/build/mb4_r021_tests"
+Directory: /tmp/rd25/build
+"mb4_r021" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS 44100 Hz: broad focus 79 Hz; Aggressive 32.4713 dB / 1 oct; Heavy 55.81 dB / 1.15 oct; measured edge at 108.668 Hz -49.1131 dB
+PASS 48000 Hz: broad focus 79 Hz; Aggressive 32.435 dB / 1 oct; Heavy 55.7476 dB / 1.15 oct; measured edge at 108.668 Hz -49.0703 dB
+PASS 96000 Hz: broad focus 80 Hz; Aggressive 32.4354 dB / 1 oct; Heavy 55.7483 dB / 1.15 oct; measured edge at 110.043 Hz -49.0426 dB
+PASS 192000 Hz: broad focus 78 Hz; Aggressive 33.1732 dB / 1 oct; Heavy 57.0164 dB / 1.15 oct; measured edge at 107.292 Hz -50.1492 dB
+<end of output>
+Test time =   0.38 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_r021" end time: Dec 02 23:20 UTC
+"mb4_r021" time elapsed: 00:00:00
+----------------------------------------------------------
+
+13/17 Testing: mb4_rounded_focus
+13/17 Test: mb4_rounded_focus
+Command: "/tmp/rd25/build/mb4_rounded_focus_tests"
+Directory: /tmp/rd25/build
+"mb4_rounded_focus" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS 44100 Hz: rounded valley, both-side deep/shoulder widening, real response, shape switching
+PASS 48000 Hz: rounded valley, both-side deep/shoulder widening, real response, shape switching
+PASS 96000 Hz: rounded valley, both-side deep/shoulder widening, real response, shape switching
+PASS 192000 Hz: rounded valley, both-side deep/shoulder widening, real response, shape switching
+<end of output>
+Test time =   1.87 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_rounded_focus" end time: Dec 02 23:20 UTC
+"mb4_rounded_focus" time elapsed: 00:00:01
+----------------------------------------------------------
+
+16/17 Testing: mb4_r023
+16/17 Test: mb4_r023
+Command: "/tmp/rd25/build/mb4_r023_tests"
+Directory: /tmp/rd25/build
+"mb4_r023" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS 44100 Hz moving conflict center 90 / 241 Hz, width 1.63228 oct, depth 45.246 dB, boundaries 180 / 357 / 2200
+PASS 48000 Hz moving conflict center 90 / 241 Hz, width 1.57931 oct, depth 45.2369 dB, boundaries 180 / 357 / 2200
+PASS 96000 Hz moving conflict center 90 / 241 Hz, width 1.61063 oct, depth 45.2361 dB, boundaries 180 / 357 / 2200
+PASS 192000 Hz moving conflict center 90 / 241 Hz, width 1.79518 oct, depth 45.2447 dB, boundaries 203 / 357 / 2200
+PASS actual two-pass drift center 90 Hz / 241 Hz; trigger 65 Hz, measured -38.4475 dB
+PASS actual two-pass drift center 90 Hz / 241 Hz; trigger 120 Hz, measured -39.9622 dB
+PASS water mapping and duck anchor
+<end of output>
+Test time =   1.12 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_r023" end time: Dec 02 23:20 UTC
+"mb4_r023" time elapsed: 00:00:01
+----------------------------------------------------------
+
+15/17 Testing: mb4_r022
+15/17 Test: mb4_r022
+Command: "/tmp/rd25/build/mb4_r022_tests"
+Directory: /tmp/rd25/build
+"mb4_r022" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS 44100 Hz rate: target 65 Hz, center 81, width 0.987734, Q 1.4, actual -34.8127 dB
+PASS 44100 Hz rate: target 105 Hz, center 81, width 0.987734, Q 1.4, actual -33.3316 dB
+PASS 48000 Hz rate: target 65 Hz, center 81, width 1.00574, Q 1.4, actual -34.9083 dB
+PASS 48000 Hz rate: target 105 Hz, center 81, width 1.00574, Q 1.4, actual -33.4548 dB
+PASS 96000 Hz rate: target 65 Hz, center 81, width 1.0413, Q 1.35, actual -35.1635 dB
+PASS 96000 Hz rate: target 105 Hz, center 81, width 1.0413, Q 1.35, actual -33.7997 dB
+PASS 192000 Hz rate: target 65 Hz, center 80, width 1.25337, Q 1.1, actual -36.2978 dB
+PASS 192000 Hz rate: target 105 Hz, center 80, width 1.25337, Q 1.1, actual -34.644 dB
+PASS actual two-pass 65/105 Hz combined / 1500 Hz independent: 82 Hz, width 0.915143 oct, threshold -52.8 dB
+<end of output>
+Test time =   1.73 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_r022" end time: Dec 02 23:20 UTC
+"mb4_r022" time elapsed: 00:00:01
+----------------------------------------------------------
+
+7/17 Testing: mb4_r009
+7/17 Test: mb4_r009
+Command: "/tmp/rd25/build/mb4_r009_tests"
+Directory: /tmp/rd25/build
+"mb4_r009" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS 44100 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.08799 / 4.43553 / 0.591284 ms
+plan cross 110 330 2544 plan 65 0 1500 0
+PASS transient calibrated focus 65 / 1500 Hz; 13.6948 / 10.1122 dB focus reduction
+plan cross 120 330 4000 plan 65 0 1500 0
+PASS sustained calibrated focus 65 / 1500 Hz; 12.5858 / 8.20322 dB focus reduction
+PASS 48000 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.08857 / 4.43607 / 0.591536 ms
+plan cross 120 330 2550 plan 65 0 1500 0
+PASS transient calibrated focus 65 / 1500 Hz; 13.6947 / 11.5821 dB focus reduction
+plan cross 120 800 4000 plan 65 0 1500 0
+PASS sustained calibrated focus 65 / 1500 Hz; 11.3684 / 9.87625 dB focus reduction
+PASS 96000 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.09093 / 4.43828 / 0.592549 ms
+plan cross 120 330 2550 plan 65 0 1500 0
+PASS transient calibrated focus 65 / 1500 Hz; 13.6947 / 11.0184 dB focus reduction
+plan cross 120 800 4000 plan 65 0 1500 0
+PASS sustained calibrated focus 65 / 1500 Hz; 12.281 / 9.21674 dB focus reduction
+PASS 192000 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.09151 / 4.43883 / 0.5928 ms
+plan cross 265 882 2550 plan 70 0 1500 0
+PASS transient calibrated focus 70 / 1500 Hz; 13.5716 / 11.5007 dB focus reduction
+plan cross 47 330 4000 plan 0 70 1500 0
+PASS sustained calibrated focus 70 / 1500 Hz; 11.6986 / 9.53572 dB focus reduction
+<end of output>
+Test time =   8.79 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_r009" end time: Dec 02 23:20 UTC
+"mb4_r009" time elapsed: 00:00:08
+----------------------------------------------------------
+
+17/17 Testing: mb4_r025
+17/17 Test: mb4_r025
+Command: "/tmp/rd25/build/mb4_r025_tests"
+Directory: /tmp/rd25/build
+"mb4_r025" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS 44100 Hz 1 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000292341 dB
+PASS 44100 Hz 2 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000292341 dB
+PASS 44100 Hz 3 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000292341 dB
+PASS 44100 Hz 4 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000292341 dB
+PASS 48000 Hz 1 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.00029332 dB
+PASS 48000 Hz 2 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.00029332 dB
+PASS 48000 Hz 3 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.00029332 dB
+PASS 48000 Hz 4 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.00029332 dB
+PASS 96000 Hz 1 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000297309 dB
+PASS 96000 Hz 2 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000297309 dB
+PASS 96000 Hz 3 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000297309 dB
+PASS 96000 Hz 4 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000297309 dB
+PASS 192000 Hz 1 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000298309 dB
+PASS 192000 Hz 2 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000298309 dB
+PASS 192000 Hz 3 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000298309 dB
+PASS 192000 Hz 4 bands, ordinary GR 0 dB, focus -24 dB, 2.5 kHz -0.000298309 dB
+PASS independent focus dynamics, all topologies, shapes, gates and automation
+<end of output>
+Test time =   7.88 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_r025" end time: Dec 02 23:20 UTC
+"mb4_r025" time elapsed: 00:00:07
+----------------------------------------------------------
+
+9/17 Testing: mb4_r013
+9/17 Test: mb4_r013
+Command: "/tmp/rd25/build/mb4_r013_tests"
+Directory: /tmp/rd25/build
+"mb4_r013" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS 44100 Hz 1 bands: all occupied bands learned, active GR and focus
+PASS 44100 Hz 2 bands: all occupied bands learned, active GR and focus
+PASS 44100 Hz 3 bands: all occupied bands learned, active GR and focus
+PASS 44100 Hz 4 bands: all occupied bands learned, active GR and focus
+PASS 48000 Hz 1 bands: all occupied bands learned, active GR and focus
+PASS 48000 Hz 2 bands: all occupied bands learned, active GR and focus
+PASS 48000 Hz 3 bands: all occupied bands learned, active GR and focus
+PASS 48000 Hz 4 bands: all occupied bands learned, active GR and focus
+PASS 96000 Hz 1 bands: all occupied bands learned, active GR and focus
+PASS 96000 Hz 2 bands: all occupied bands learned, active GR and focus
+PASS 96000 Hz 3 bands: all occupied bands learned, active GR and focus
+PASS 96000 Hz 4 bands: all occupied bands learned, active GR and focus
+PASS 192000 Hz 1 bands: all occupied bands learned, active GR and focus
+PASS 192000 Hz 2 bands: all occupied bands learned, active GR and focus
+PASS 192000 Hz 3 bands: all occupied bands learned, active GR and focus
+PASS 192000 Hz 4 bands: all occupied bands learned, active GR and focus
+PASS Heavy same trigger, strong vs weak 1500 Hz overlap: 20.6221 / 12.1357 dB planned cut
+PASS same-band nonoverlap and single-conflict rejection of empty bands
+<end of output>
+Test time =  13.78 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_r013" end time: Dec 02 23:20 UTC
+"mb4_r013" time elapsed: 00:00:13
+----------------------------------------------------------
+
+6/17 Testing: mb4_focus
+6/17 Test: mb4_focus
+Command: "/tmp/rd25/build/mb4_focus_tests"
+Directory: /tmp/rd25/build
+"mb4_focus" start time: Dec 02 23:20 UTC
+Output:
+----------------------------------------------------------
+PASS 44100 Hz new deep focus -111.393 dB
+PASS 44100 Hz new deep ordinary -111.242 dB
+PASS 44100 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+PASS 44100 Hz actual center -12 dB / off-frequency -0.0292394 dB; Q, mix, bypass, disconnect, topology and graph transfer
+PASS 48000 Hz new deep focus -111.393 dB
+PASS 48000 Hz new deep ordinary -111.242 dB
+PASS 48000 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+PASS 48000 Hz actual center -12 dB / off-frequency -0.0294159 dB; Q, mix, bypass, disconnect, topology and graph transfer
+PASS 96000 Hz new deep focus -111.393 dB
+PASS 96000 Hz new deep ordinary -111.241 dB
+PASS 96000 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+PASS 96000 Hz actual center -12 dB / off-frequency -0.0301378 dB; Q, mix, bypass, disconnect, topology and graph transfer
+PASS 192000 Hz new deep focus -111.394 dB
+PASS 192000 Hz new deep ordinary -111.241 dB
+PASS 192000 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+PASS 192000 Hz actual center -12 dB / off-frequency -0.0303195 dB; Q, mix, bypass, disconnect, topology and graph transfer
+PASS focus telemetry
+<end of output>
+Test time =  17.02 sec
+----------------------------------------------------------
+Test Passed.
+"mb4_focus" end time: Dec 02 23:20 UTC
+"mb4_focus" time elapsed: 00:00:17
+----------------------------------------------------------
+
+End testing: Dec 02 23:20 UTC
+
+Python packaging: 3 tests passed; mouse adapter: 1 test passed.

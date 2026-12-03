@@ -1,0 +1,257 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
+namespace mb4 {
+constexpr double maxFocusDepth=120., maxRange=120., minThreshold=-120.;
+constexpr double defaultFocusThreshold=-48., defaultFocusRatio=8.;
+constexpr double pi=3.14159265358979323846;
+inline double amp(double db){return std::pow(10.,db/20.);}
+inline double db(double a){return 20.*std::log10(std::max(a,1e-12));}
+inline double pole(double ms,double sr){return std::exp(-1./(0.001*ms*sr));}
+inline double curve(double level,double threshold,double ratio,double knee,double range){
+  const double x=level-threshold, slope=1./ratio-1.;
+  double g=0.; if(knee>0. && std::abs(x)<knee*.5) g=slope*(x+knee*.5)*(x+knee*.5)/(2.*knee);
+  else if(x>0.) g=slope*x;
+  return std::max(-range,g);
+}
+struct Coeff { double b0=1,b1=0,b2=0,a1=0,a2=0; };
+struct Biquad { double z1=0,z2=0; double tick(double x,const Coeff& c){
+  double y=c.b0*x+z1; z1=c.b1*x-c.a1*y+z2; z2=c.b2*x-c.a2*y;
+  if(std::abs(z1)<1e-25) z1=0;
+  if(std::abs(z2)<1e-25) z2=0;
+  return y;
+}};
+struct LR {
+  Coeff lo,hi,ap;
+  void set(double f,double sr){const double k=std::tan(pi*f/sr), q=std::sqrt(2.), n=1./(1.+q*k+k*k);
+    const double a1=2.*(k*k-1.)*n,a2=(1.-q*k+k*k)*n;
+    lo={k*k*n,2.*k*k*n,k*k*n,a1,a2}; hi={n,-2.*n,n,a1,a2}; ap={a2,a1,1.,a1,a2};
+  }
+};
+struct Split { Biquad l1,l2,h1,h2; std::array<double,2> tick(double x,const LR& c){return {l2.tick(l1.tick(x,c.lo),c.lo),h2.tick(h1.tick(x,c.hi),c.hi)};} };
+using Quad=std::array<double,4>;
+inline std::array<int,3> boundaryIndices(int n){return n==2?std::array<int,3>{1,-1,-1}:n==3?std::array<int,3>{0,2,-1}:n==4?std::array<int,3>{0,1,2}:std::array<int,3>{-1,-1,-1};}
+inline int bandAt(double hz,const std::array<double,3>& cross,int n){int b=0;for(int i:boundaryIndices(n))if(i>=0&&hz>=cross[i])++b;return b;}
+inline std::array<double,3> safeCross(std::array<double,3> x){x[0]=std::clamp(x[0],40.,300.);x[1]=std::clamp(x[1],330.,2000.);x[2]=std::clamp(x[2],2200.,16000.);return x;}
+
+// Raw pre-gain crossover data; optional, only requested during learning.
+struct AnalysisSample { Quad mainPower{},sidePower{},sidePeak{},focusPeak{}; double mainPeak=0,fullSidePeak=0; };
+struct Tree {
+  Split mid,low,high; std::array<Biquad,4> phase;
+  Quad tick(double x,const std::array<LR,3>& c,int count=4){
+    if(count==1)return {x,0,0,0};
+    if(count==2){auto m=mid.tick(x,c[1]);return {m[0],m[1],0,0};}
+    if(count==3){auto l=low.tick(x,c[0]);auto h=high.tick(l[1],c[2]);return {phase[0].tick(l[0],c[2].ap),h[0],h[1],0};}
+    auto m=mid.tick(x,c[1]); auto l=low.tick(m[0],c[0]); auto h=high.tick(m[1],c[2]);
+    return {phase[0].tick(l[0],c[2].ap),phase[1].tick(l[1],c[2].ap),phase[2].tick(h[0],c[0].ap),phase[3].tick(h[1],c[0].ap)};
+  }
+};
+// Sources deliberately stable: IDs form part of the saved preset contract.
+enum Source { InternalBand, InternalFull, ExternalBand, ExternalFull };
+// Frequency-focused sidechain cut: unity-normalized TPT bandpass.
+// x + (g-1)*BP(x) is a bell with center gain g, unity at DC/Nyquist.
+struct FocusFilter {
+  double s1=0,s2=0;
+  double tick(double x,double a1,double a2,double a3,double k){
+    const double v3=x-s2,v1=a1*s1+a2*v3,v2=s2+a2*s1+a3*v3;
+    s1=2*v1-s1;s2=2*v2-s2;
+    if(std::abs(s1)<1e-25)s1=0;if(std::abs(s2)<1e-25)s2=0;
+    return k*v1;
+  }
+};
+inline double focusCenter(double hz,const std::array<double,3>& cross,int count,int b,double rate){
+  const auto ids=boundaryIndices(count);
+  const double top=std::min(20000.,rate*.45);
+  const double lo=b==0?20.:std::min(top,cross[ids[b-1]]);
+  const double hi=b==count-1?top:std::min(top,cross[ids[b]]);
+  return std::clamp(hz,std::min(lo,hi),hi);
+}
+inline double focusResponse(double hz,double center,double q,double gainDb,double rate){
+  const double r=std::tan(pi*std::clamp(hz,1.,rate*.499)/rate)/std::tan(pi*std::clamp(center,1.,rate*.45)/rate);
+  const double u=std::clamp(q,.35,12.)*(r-1./r),g=amp(gainDb);
+  return 10.*std::log10(std::max(1e-12,(u*u+g*g)/(1.+u*u)));
+}
+// Optional flat-bottom focus. A sixth-order Butterworth shelf prototype is
+// transformed to a band-stop shelf, using prewarped frequencies. Its zeros
+// have bandwidth Bz and poles Bp; Bz/Bp = g^(1/6), giving exactly g at center.
+// The requested floor is approximately within 3 dB of the center cut at
+// its edges. Q provides the minimum shoulder width; no lookahead/buffering.
+constexpr double maxFocusWidth=2.; // octaves of near-bottom coverage
+constexpr int flatOrder=6;
+struct FlatSpec {double w=0,bp=0,bz=0;};
+inline FlatSpec flatSpec(double center,double q,double width,double gain,double rate){
+  const auto warp=[&](double f){return std::tan(pi*std::clamp(f,1.,rate*.475)/rate);};
+  const double w=warp(center),factor=std::pow(std::clamp(gain,1e-6,1.),1./flatOrder);
+  const double lo=warp(center*std::exp2(-width*.5)),hi=warp(center*std::exp2(width*.5));
+  const double bz=std::hypot(hi-lo,factor*w/std::clamp(q,.35,12.));
+  return {w,bz/factor,bz};
+}
+// Rounded mode: six identical, moderate-depth band-stop shelves. Each is
+// second order; together they create a continuously rounded valley. Span
+// specifies a minimum width at 80% of the requested dB depth, not a plateau.
+inline FlatSpec roundedSpec(double center,double q,double width,double gain,double rate){
+  const auto warp=[&](double f){return std::tan(pi*std::clamp(f,1.,rate*.475)/rate);};
+  const double w=warp(center),r=std::pow(std::clamp(gain,1e-6,1.),1./flatOrder);
+  const double lo=warp(center*std::exp2(-width*.5)),hi=warp(center*std::exp2(width*.5));
+  const double u=std::max(std::abs(lo-w*w/lo),std::abs(hi-w*w/hi));
+  const double t=std::pow(r,1.6);
+  const double scale=r>.999999?2.:std::sqrt(std::max(0.,(1.-t)/std::max(1e-15,t-r*r)));
+  const double bp=std::hypot(w/std::clamp(q,.35,12.),u*scale);
+  return {w,bp,bp*r};
+}
+inline double shapedFocusResponse(double hz,double center,double q,double width,double gainDb,double rate,bool flat=false){
+  if(width<=0)return focusResponse(hz,center,q,gainDb,rate);
+  const auto a=flat?flatSpec(center,q,width,amp(gainDb),rate):roundedSpec(center,q,width,amp(gainDb),rate);
+  const double f=std::tan(pi*std::clamp(hz,1.,rate*.499)/rate),u=std::abs(f-a.w*a.w/f);
+  if(!flat){const double v=u/a.bp,r=a.bz/a.bp;return flatOrder*10.*std::log10((v*v+r*r)/(1.+v*v));}
+  const double t=std::pow(u/a.bp,2*flatOrder),g=std::pow(a.bz/a.bp,flatOrder);
+  return 10.*std::log10(std::max(1e-24,(t+g*g)/(1.+t)));
+}
+struct FlatFocus {
+  std::array<Coeff,flatOrder> c{};std::array<std::array<Biquad,flatOrder>,2> states{};
+  double hz=0,q=0,width=0,gain=-1;int countdown=0;bool isFlat=true;
+  void update(double center,double quality,double span,double amplitude,double rate,bool flat=true){
+    // At control rate, and only when parameters or envelope actually move.
+    if(--countdown>0)return;countdown=32;
+    if(std::abs(center-hz)<.002&&std::abs(quality-q)<.0001&&std::abs(span-width)<.0001&&std::abs(amplitude-gain)<1e-9&&isFlat==flat)return;
+    hz=center;q=quality;width=span;gain=amplitude;isFlat=flat;
+    const auto a=flat?flatSpec(hz,q,width,gain,rate):roundedSpec(hz,q,width,gain,rate);
+    if(!flat){const double w2=a.w*a.w,n=1./(1.+w2+a.bp);
+      const Coeff stage{(1.+w2+a.bz)*n,2.*(w2-1.)*n,(1.+w2-a.bz)*n,2.*(w2-1.)*n,(1.+w2-a.bp)*n};c.fill(stage);return;}
+    using C=std::complex<double>;
+    auto roots=[&](C p,double b){const C t=b*p;const C d=std::sqrt(t*t-4.*a.w*a.w);const C r=(t+d)*.5;const C s=(t-d)*.5;return std::array<C,2>{(1.+r)/(1.-r),(1.+s)/(1.-s)};};
+    for(int i=0;i<flatOrder/2;++i){const C p=std::polar(1.,pi*(.5+(2.*i+1)/(2.*flatOrder)));const auto pp=roots(p,a.bp),zz=roots(p,a.bz);
+      for(int j=0;j<2;++j){const double norm=std::norm(1.-pp[j])/std::max(1e-30,std::norm(1.-zz[j]));c[2*i+j]={norm,-2.*zz[j].real()*norm,std::norm(zz[j])*norm,-2.*pp[j].real(),std::norm(pp[j])};}}
+  }
+  double tick(int ch,double x){for(int i=0;i<flatOrder;++i)x=states[ch][i].tick(x,c[i]);return x;}
+};
+struct Band { double threshold=-18,ratio=1,attack=10,release=100,knee=6,makeup=0,range=24,mix=1; int source=InternalBand; bool rms=false,bypass=false,solo=false; bool focus=false,focusFlat=false; double focusHz=1000,focusQ=2,focusDepth=12,focusWidth=0,focusThreshold=defaultFocusThreshold,focusRatio=defaultFocusRatio; };
+struct Settings { std::array<double,3> cross{120,800,4000}; std::array<Band,4> band{}; double output=0, masterMix=1; int audition=-1,count=4; };
+struct BandState { double reduction=0,rmsPower=0,blend=1,solo=1,makeup=0; int source=-1; bool rms=false; double attack=0,release=0; };
+struct FocusState {
+  std::array<FocusFilter,2> main{},side{};
+  FlatFocus flat{},rounded{};double flatBlend=0,shapeBlend=0,span=0;
+  double hz=1000,q=2,k=.5,a1=1,a2=0,a3=0,reduction=0,rms=0,blend=0,detector=0,effective=0;
+  int countdown=0;bool initialized=false;
+  void coefficients(double rate){k=1./q;const double g=std::tan(pi*hz/rate);a1=1./(1.+g*(g+k));a2=g*a1;a3=g*a2;}
+};
+class EngineCore {
+  double sr=48000,smooth=0,rmsPole=0,output=0,masterMix=1; int countdown=0;
+  Settings p{}; std::array<double,3> current{}; std::array<LR,3> filters{};
+  std::array<Tree,2> main{},side{}; std::array<BandState,4> state{};
+  std::array<FocusState,4> focus{};
+  bool initialized=false, sideWasConnected=false;
+  std::array<double,5> listen{1,0,0,0,0};
+  Quad effective{}, detector{};
+  void updateFilters(){for(int i=0;i<3;++i)filters[i].set(current[i],sr);}
+public:
+  void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); rmsPole=pole(10,sr); main={};side={};state={};focus={}; initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
+  void set(Settings v){
+    // Disjoint ranges in the wrapper; still enforce ordering and Nyquist here.
+    v.cross[2]=std::clamp(v.cross[2],60.,sr*.45);
+    v.cross[1]=std::clamp(v.cross[1],40.,v.cross[2]/1.1);
+    v.cross[0]=std::clamp(v.cross[0],20.,v.cross[1]/1.1);
+    v.count=std::clamp(v.count,1,4);if(v.audition>=v.count)v.audition=-1;
+    p=v;
+    for(int i=0;i<4;++i){auto& b=p.band[i]; auto& s=state[i]; s.attack=pole(std::max(.05,b.attack),sr);s.release=pole(std::max(1.,b.release),sr);if(s.source!=b.source||s.rms!=b.rms){s.rmsPower=0;s.source=b.source;s.rms=b.rms;}}
+    if(!initialized){current=p.cross;updateFilters();output=p.output;masterMix=std::clamp(p.masterMix,0.,1.);bool any=false;for(int j=0;j<p.count;++j)any|=p.band[j].solo;for(int i=0;i<4;++i){state[i].blend=p.band[i].bypass?0:p.band[i].mix;state[i].solo=(!any||p.band[i].solo)?1:0;state[i].makeup=p.band[i].makeup;} listen={};listen[std::clamp(p.audition+1,0,4)]=1;initialized=true;}
+  }
+  std::array<double,2> tick(double l,double r,double sl,double srIn,bool sc,AnalysisSample* analysis=nullptr){
+    if(!initialized)set(p);
+    if(sc!=sideWasConnected){side={};for(int i=0;i<4;++i){if(p.band[i].source>=ExternalBand)state[i].rmsPower=0;focus[i].side={};focus[i].rms=0;}sideWasConnected=sc;}
+    bool moving=false;
+    for(int i=0;i<3;++i){if(current[i]!=p.cross[i]){moving=true; current[i]=p.cross[i]+smooth*(current[i]-p.cross[i]); if(std::abs(current[i]-p.cross[i])<1e-5)current[i]=p.cross[i];}}
+    if(moving){if(--countdown<=0 || current==p.cross){updateFilters();countdown=16;}}
+    const auto a=main[0].tick(l,filters,p.count), b=main[1].tick(r,filters,p.count);
+    Quad c{},d{};if(sc){c=side[0].tick(sl,filters,p.count);d=side[1].tick(srIn,filters,p.count);}
+    if(analysis){analysis->mainPeak=std::max(std::abs(l),std::abs(r));analysis->fullSidePeak=sc?std::max(std::abs(sl),std::abs(srIn)):0.;for(int i=0;i<4;++i){analysis->mainPower[i]=.5*(a[i]*a[i]+b[i]*b[i]);analysis->sidePower[i]=.5*(c[i]*c[i]+d[i]*d[i]);analysis->sidePeak[i]=std::max(std::abs(c[i]),std::abs(d[i]));}}
+    bool any=false;for(int j=0;j<p.count;++j)any|=p.band[j].solo;
+    std::array<double,2> dry{}, wetOut{}, audition{};
+    Quad focusDelta{};
+    const int selected=std::clamp(p.audition+1,0,4);
+    for(int j=0;j<5;++j){const double target=j==selected?1.:0.;listen[j]=target+smooth*(listen[j]-target);}
+    const double wet=std::clamp(p.masterMix,0.,1.);
+    masterMix=wet+smooth*(masterMix-wet);
+    for(int i=0;i<p.count;++i){const auto& v=p.band[i];auto& s=state[i];double x=0,y=0;
+      switch(v.source){case InternalFull:x=l;y=r;break;case ExternalBand:x=c[i];y=d[i];break;case ExternalFull:x=sc?sl:0;y=sc?srIn:0;break;default:x=a[i];y=b[i];break;}
+      audition[0]+=x*listen[i+1];audition[1]+=y*listen[i+1];
+      double power=std::max(x*x,y*y);s.rmsPower=power+rmsPole*(s.rmsPower-power);
+      double level=v.rms?10.*std::log10(std::max(s.rmsPower,1e-24)):db(std::max(std::abs(x),std::abs(y)));
+      detector[i]=v.rms?std::sqrt(std::max(s.rmsPower,0.)):std::max(std::abs(x),std::abs(y));
+      double target=curve(level,v.threshold,std::max(1.,v.ratio),std::max(0.,v.knee),std::max(0.,v.range));
+      const double t=target<s.reduction?s.attack:s.release;s.reduction=target+t*(s.reduction-target);
+      const double blend=v.bypass?0.:std::clamp(v.mix,0.,1.);s.blend=blend+smooth*(s.blend-blend);
+      const double sol=(!any||v.solo)?1.:0.;s.solo=sol+smooth*(s.solo-sol);
+      s.makeup=v.makeup+smooth*(s.makeup-v.makeup);
+      // Both master paths use the same phase-compensated bands. Solo
+      // remains an audition mask even with master mix at zero.
+      effective[i]=db(1.+masterMix*s.blend*(amp(s.reduction)-1.));
+      const double wetGain=amp(s.reduction+s.makeup);
+      const double gain=1.+s.blend*(wetGain-1.);
+      auto& f=focus[i];
+      // When disabled and fully released, the original R006 path is exact.
+      if(v.focus||f.blend>1e-7){
+        const double hz=focusCenter(v.focusHz,current,p.count,i,sr),q=std::clamp(v.focusQ,.35,12.);
+        if(!f.initialized){f.hz=hz;f.q=q;f.coefficients(sr);f.initialized=true;}
+        f.hz=hz+smooth*(f.hz-hz);f.q=q+smooth*(f.q-q);
+        if(--f.countdown<=0){f.coefficients(sr);f.countdown=16;}
+        const double width=std::clamp(v.focusWidth,0.,maxFocusWidth);
+        f.span=width+smooth*(f.span-width);
+        const double flatOn=width>0?1.:0.;f.flatBlend=flatOn+smooth*(f.flatBlend-flatOn);
+        if(f.flatBlend<1e-7)f.flatBlend=0;
+        f.shapeBlend=(v.focusFlat?1.:0.)+smooth*(f.shapeBlend-(v.focusFlat?1.:0.));
+        if(f.shapeBlend<1e-7)f.shapeBlend=0;if(f.shapeBlend>1.-1e-7)f.shapeBlend=1;
+        const double fl=f.side[0].tick(sc?sl:0,f.a1,f.a2,f.a3,f.k),fr=f.side[1].tick(sc?srIn:0,f.a1,f.a2,f.a3,f.k);
+        const double power=std::max(fl*fl,fr*fr);f.rms=power+rmsPole*(f.rms-power);
+        f.detector=sc?(v.rms?std::sqrt(std::max(0.,f.rms)):std::max(std::abs(fl),std::abs(fr))):0.;
+        const double target=v.focus&&sc?curve(db(f.detector),v.focusThreshold,std::max(1.,v.focusRatio),v.knee,std::clamp(v.focusDepth,0.,maxFocusDepth)):0.;
+        const double t=target<f.reduction?s.attack:s.release;f.reduction=target+t*(f.reduction-target);
+        const double enable=v.focus?1.:0.;f.blend=enable+smooth*(f.blend-enable);
+        // Focus acts on the reconstructed wet signal, so adjacent crossover
+        // contributions cannot fill in a deep notch. Owner mix/solo/bypass gate it.
+        focusDelta[i]=s.blend*s.solo*f.blend*(amp(f.reduction)-1.);
+        f.effective=db(1.+masterMix*focusDelta[i]);
+      }else if(f.initialized){f={};}
+      dry[0]+=a[i]*s.solo;dry[1]+=b[i]*s.solo;
+      wetOut[0]+=a[i]*gain*s.solo;wetOut[1]+=b[i]*gain*s.solo;
+    }
+    if(analysis)for(int i=0;i<4;++i)analysis->focusPeak[i]=i<p.count?focus[i].detector:0.;
+    for(int i=p.count;i<4;++i){effective[i]=detector[i]=0;if(focus[i].initialized)focus[i]={};}
+    for(int i=0;i<p.count;++i){auto& f=focus[i];if(!f.initialized)continue;
+      if(f.flatBlend>0&&f.shapeBlend>0)f.flat.update(f.hz,f.q,std::max(.001,f.span),1.+focusDelta[i],sr);
+      else if(f.flat.gain>=0)f.flat={};
+      if(f.flatBlend>0&&f.shapeBlend<1)f.rounded.update(f.hz,f.q,std::max(.001,f.span),1.+focusDelta[i],sr,false);
+      else if(f.rounded.gain>=0)f.rounded={};
+      for(int ch=0;ch<2;++ch){const double x=wetOut[ch];const double bp=f.main[ch].tick(x,f.a1,f.a2,f.a3,f.k);const double bell=x+bp*focusDelta[i];
+        const double flat=f.flatBlend>0&&f.shapeBlend>0?f.flat.tick(ch,x):bell;
+        const double rounded=f.flatBlend>0&&f.shapeBlend<1?f.rounded.tick(ch,x):bell;
+        const double shaped=rounded+f.shapeBlend*(flat-rounded);wetOut[ch]=bell+f.flatBlend*(shaped-bell);}}
+    output=p.output+smooth*(output-p.output); const double g=amp(output);
+    return {((dry[0]+masterMix*(wetOut[0]-dry[0]))*listen[0]+audition[0])*g,((dry[1]+masterMix*(wetOut[1]-dry[1]))*listen[0]+audition[1])*g};
+  }
+  double focusReduction(int band)const{return focus[band].effective;}
+  double focusDetector(int band)const{return focus[band].detector;}
+  double detectorAmplitude(int band)const{return detector[band];}
+  double reduction(int band)const{return state[band].reduction;}
+  double effectiveReduction(int band)const{return effective[band];}
+};
+// Crossfade complete old/new processing topologies for changes in band count.
+// All state is fixed-size; no audio-thread allocation.
+class Engine {
+  EngineCore core{}, previous{}; double rate=48000;int count=0,remaining=0,total=1;
+public:
+  void reset(double sr){rate=sr;core.reset(sr);previous.reset(sr);count=remaining=0;}
+  void set(Settings p){p.count=std::clamp(p.count,1,4);if(count&&count!=p.count){previous=core;core.reset(rate);total=remaining=std::max(1,int(rate*.015));}count=p.count;core.set(p);}
+  std::array<double,2> tick(double l,double r,double sl,double sr,bool sc,AnalysisSample* a=nullptr){auto y=core.tick(l,r,sl,sr,sc,a);if(remaining){auto old=previous.tick(l,r,sl,sr,sc);const double t=1.-double(remaining--)/total;for(int i=0;i<2;++i)y[i]=old[i]+t*(y[i]-old[i]);}return y;}
+  double focusReduction(int b)const{return core.focusReduction(b);}
+  double focusDetector(int b)const{return core.focusDetector(b);}
+  double detectorAmplitude(int b)const{return core.detectorAmplitude(b);}
+  double reduction(int b)const{return core.reduction(b);}
+  double effectiveReduction(int b)const{return core.effectiveReduction(b);}
+};
+// Instantaneous static gain target from the selected detector; actual gain
+// reduction follows the attack/release envelope and is measured separately.
+inline double previewReduction(double level,const Band& b,double master){return b.bypass?0.:db(1.+std::clamp(master,0.,1.)*std::clamp(b.mix,0.,1.)*(amp(curve(level,b.threshold,std::max(1.,b.ratio),b.knee,b.range))-1.));}
+}

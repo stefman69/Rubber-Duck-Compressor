@@ -1,0 +1,5 @@
+R017 user Windows: 10/10 tests passed, native DLL linked and LoadLibrary succeeded; named PNG check failed.
+R017R1: PASS Python syntax; exact resource names/types, absolute paths with spaces, missing-file rejection.
+PASS CMake target source attachment once for absent, relative, and absolute pre-attached resource script (mock target).
+PASS byte-identical DSP, editor and wrapper source vs R017.
+Not tested: actual Windows resource compiler, native component and editor. The existing native smoke gate is retained and now validates all four resource bytes.

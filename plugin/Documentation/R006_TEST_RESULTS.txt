@@ -1,0 +1,25 @@
+Internal ctest changing into directory: /mnt/data/MB4_R006/build-dsp
+Test project /mnt/data/MB4_R006/build-dsp
+    Start 1: mb4_dsp
+1/5 Test #1: mb4_dsp ..........................   Passed    1.75 sec
+    Start 2: mb4_telemetry
+2/5 Test #2: mb4_telemetry ....................   Passed    0.23 sec
+    Start 3: mb4_learn
+3/5 Test #3: mb4_learn ........................   Passed    3.26 sec
+    Start 4: mb4_r006
+4/5 Test #4: mb4_r006 .........................   Passed    1.39 sec
+    Start 5: mb4_ui_contract
+5/5 Test #5: mb4_ui_contract ..................   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 5
+
+Total Test time (real) =   6.64 sec
+PASS 44100 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+PASS 48000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+PASS 96000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+PASS 192000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+PASS two-pass learning: crossovers 120 / 330 / 2550 Hz, 2 bands, 10.5916 dB measured peak ducking
+PASS 1-3 band learner / static graph controls / actual synchronized output FFT
+PASS actual Editor.h manual detector handlers, nested submenu tags, 1-4 visible controls, learned parameter application and host notification sequence (mock adapter)
+
+R006 focused ASan/UBSan: PASS

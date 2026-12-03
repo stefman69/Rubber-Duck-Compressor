@@ -1,0 +1,232 @@
+Rubber Duck R015 build / Linux-6.18.57-x86_64-with-glibc2.41
++ /opt/pyvenv/bin/python /mnt/data/MB4_R015/Tools/EMBED_DUCK.py
++ /opt/pyvenv/bin/python /mnt/data/MB4_R015/Tools/EMBED_BATH_ART.py
+STAGE 1/4: Configure and compile standalone tests
++ cmake -S /mnt/data/MB4_R015 -B /mnt/data/MB4_R015/build-dsp -G Ninja -DCMAKE_BUILD_TYPE=Release -DMB4_PLUGIN=OFF
+-- The C compiler identification is GNU 14.2.0
+-- The CXX compiler identification is GNU 14.2.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Configuring done (0.3s)
+-- Generating done (0.0s)
+-- Build files have been written to: /mnt/data/MB4_R015/build-dsp
++ cmake --build /mnt/data/MB4_R015/build-dsp --config Release --target mb4_tests mb4_telemetry_tests mb4_learn_tests mb4_r006_tests mb4_ui_contract_tests mb4_focus_tests mb4_r009_tests mb4_auto_tests mb4_r013_tests mb4_brand_tests
+[1/20] Building CXX object CMakeFiles/mb4_tests.dir/Tests/test.cpp.o
+[2/20] Building CXX object CMakeFiles/mb4_r006_tests.dir/Tests/r006.cpp.o
+[3/20] Building CXX object CMakeFiles/mb4_learn_tests.dir/Tests/learn.cpp.o
+[4/20] Building CXX object CMakeFiles/mb4_focus_tests.dir/Tests/focus.cpp.o
+[5/20] Linking CXX executable mb4_tests
+[6/20] Linking CXX executable mb4_learn_tests
+[7/20] Building CXX object CMakeFiles/mb4_r009_tests.dir/Tests/r009.cpp.o
+[8/20] Building CXX object CMakeFiles/mb4_telemetry_tests.dir/Tests/telemetry.cpp.o
+[9/20] Linking CXX executable mb4_focus_tests
+[10/20] Linking CXX executable mb4_r006_tests
+[11/20] Linking CXX executable mb4_telemetry_tests
+[12/20] Linking CXX executable mb4_r009_tests
+[13/20] Building CXX object CMakeFiles/mb4_auto_tests.dir/Tests/auto.cpp.o
+[14/20] Building CXX object CMakeFiles/mb4_brand_tests.dir/Tests/branding.cpp.o
+[15/20] Linking CXX executable mb4_auto_tests
+[16/20] Linking CXX executable mb4_brand_tests
+[17/20] Building CXX object CMakeFiles/mb4_ui_contract_tests.dir/Tests/ui_contract.cpp.o
+[18/20] Building CXX object CMakeFiles/mb4_r013_tests.dir/Tests/r013.cpp.o
+[19/20] Linking CXX executable mb4_ui_contract_tests
+[20/20] Linking CXX executable mb4_r013_tests
+STAGE 2/4: Run every standalone test (verbose output)
++ ctest --test-dir /mnt/data/MB4_R015/build-dsp -C Release --verbose --output-on-failure
+Internal ctest changing into directory: /mnt/data/MB4_R015/build-dsp
+UpdateCTestConfiguration  from :/mnt/data/MB4_R015/build-dsp/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/mnt/data/MB4_R015/build-dsp/DartConfiguration.tcl
+Test project /mnt/data/MB4_R015/build-dsp
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 1
+      Start  1: mb4_dsp
+
+1: Test command: /mnt/data/MB4_R015/build-dsp/mb4_tests
+1: Working Directory: /mnt/data/MB4_R015/build-dsp
+1: Test timeout computed to be: 10000000
+1: PASS static curve, soft knee, range
+1: PASS crossover magnitude 156 measurements; worst dB=0.000000
+1: PASS 10ms attack, 100ms release, -15dB external gain, isolation, no leakage
+1: PASS frequency selective external RMS detector; 50Hz GR=-11.498878 dB
+1: PASS band bypass preserves crossover reconstruction
+1: PASS solo and 50 percent amplitude-domain wet/dry
+1: PASS master 0/50/100 percent mix, phase alignment, +/- output trim, and 10ms automation smoothing at four sample rates
+1: PASS solo audition retained at master 0 percent
+1: PASS randomized signal, crossover and sidechain switching; peak=1.685492
+1: PASS ALL DSP TESTS
+ 1/10 Test  #1: mb4_dsp ..........................   Passed    1.89 sec
+test 2
+      Start  2: mb4_telemetry
+
+2: Test command: /mnt/data/MB4_R015/build-dsp/mb4_telemetry_tests
+2: Working Directory: /mnt/data/MB4_R015/build-dsp
+2: Test timeout computed to be: 10000000
+2: PASS effective GR, detector audition/exit and stereo FFT amplitude at four rates
+2: PASS filtered detector listen for all four bands
+2: PASS six mono/stereo bus arrangements, no-sidechain and mono/stereo sidechain
+2: PASS meter values, FFT frame queue saturation/recovery, concurrent transfer
+2: PASS R004 sidechain FFT separation, aux peak/status, detector levels, audible ducking, unity ratio, disconnect at four rates
+2: PASS crossover graph log mapping
+2: PASS ALL TELEMETRY TESTS
+ 2/10 Test  #2: mb4_telemetry ....................   Passed    0.24 sec
+test 3
+      Start  3: mb4_learn
+
+3: Test command: /mnt/data/MB4_R015/build-dsp/mb4_learn_tests
+3: Working Directory: /mnt/data/MB4_R015/build-dsp
+3: Test timeout computed to be: 10000000
+3: PASS 44100 Hz transient primary/secondary ranking and independent weaker-band decision
+3: PASS 48000 Hz transient primary/secondary ranking and independent weaker-band decision
+3: PASS 96000 Hz transient primary/secondary ranking and independent weaker-band decision
+3: PASS 192000 Hz transient primary/secondary ranking and independent weaker-band decision
+3: PASS sustained/no overlap/no signal/manual edit guard
+3: PASS one-shot capture
+ 3/10 Test  #3: mb4_learn ........................   Passed    3.45 sec
+test 4
+      Start  4: mb4_r006
+
+4: Test command: /mnt/data/MB4_R015/build-dsp/mb4_r006_tests
+4: Working Directory: /mnt/data/MB4_R015/build-dsp
+4: Test timeout computed to be: 10000000
+4: PASS 44100 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+4: PASS 48000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+4: PASS 96000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+4: PASS 192000 Hz: 1-4 topology flatness / one-band exact dry / real external ducking / inactive slots / mode switches
+4: PASS two-pass learning: crossovers 120 / 330 / 2550 Hz, 2 bands, 10.5916 dB measured peak ducking
+4: PASS 1-3 band learner / static graph controls / actual synchronized output FFT
+ 4/10 Test  #4: mb4_r006 .........................   Passed    1.56 sec
+test 5
+      Start  5: mb4_ui_contract
+
+5: Test command: /mnt/data/MB4_R015/build-dsp/mb4_ui_contract_tests
+5: Working Directory: /mnt/data/MB4_R015/build-dsp
+5: Test timeout computed to be: 10000000
+5: PASS R013 multi-band host parameter application for 1-4 bands (mock)
+5: PASS R012 transport stop/resume, trim-safe auto apply, heavy selection; R011 stopped-open startup / headless internal learning / external recalibration / manual edits / strength selector
+5: PASS actual Editor.h manual detector handlers, nested submenu tags, 1-4 visible controls, learned parameter application and host notification sequence, focus toggle/menu/learning (mock adapter)
+ 5/10 Test  #5: mb4_ui_contract ..................   Passed    0.01 sec
+test 6
+      Start  6: mb4_focus
+
+6: Test command: /mnt/data/MB4_R015/build-dsp/mb4_focus_tests
+6: Working Directory: /mnt/data/MB4_R015/build-dsp
+6: Test timeout computed to be: 10000000
+6: PASS 44100 Hz new deep focus -111.393 dB
+6: PASS 44100 Hz new deep ordinary -111.242 dB
+6: PASS 44100 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+6: PASS 44100 Hz actual center -12 dB / off-frequency -0.0292394 dB; Q, mix, bypass, disconnect, topology and graph transfer
+6: PASS 48000 Hz new deep focus -111.393 dB
+6: PASS 48000 Hz new deep ordinary -111.242 dB
+6: PASS 48000 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+6: PASS 48000 Hz actual center -12 dB / off-frequency -0.0294159 dB; Q, mix, bypass, disconnect, topology and graph transfer
+6: PASS 96000 Hz new deep focus -111.393 dB
+6: PASS 96000 Hz new deep ordinary -111.241 dB
+6: PASS 96000 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+6: PASS 96000 Hz actual center -12 dB / off-frequency -0.0301378 dB; Q, mix, bypass, disconnect, topology and graph transfer
+6: PASS 192000 Hz new deep focus -111.394 dB
+6: PASS 192000 Hz new deep ordinary -111.241 dB
+6: PASS 192000 Hz 83 Hz focus, Q .5: -24 dB at old cap, -54.3935 dB at new cap
+6: PASS 192000 Hz actual center -12 dB / off-frequency -0.0303195 dB; Q, mix, bypass, disconnect, topology and graph transfer
+6: PASS focus telemetry
+ 6/10 Test  #6: mb4_focus ........................   Passed   13.58 sec
+test 7
+      Start  7: mb4_r009
+
+7: Test command: /mnt/data/MB4_R015/build-dsp/mb4_r009_tests
+7: Working Directory: /mnt/data/MB4_R015/build-dsp
+7: Test timeout computed to be: 10000000
+7: PASS 44100 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.08799 / 4.43553 / 0.591284 ms
+7: plan cross 110 330 2544 plan 65 0 1500 0
+7: PASS transient calibrated focus 65 / 1500 Hz; 13.6948 / 10.1122 dB focus reduction
+7: plan cross 120 330 4000 plan 65 0 1500 0
+7: PASS sustained calibrated focus 65 / 1500 Hz; 12.5858 / 8.20322 dB focus reduction
+7: PASS 48000 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.08857 / 4.43607 / 0.591536 ms
+7: plan cross 120 330 2550 plan 65 0 1500 0
+7: PASS transient calibrated focus 65 / 1500 Hz; 13.6947 / 11.5821 dB focus reduction
+7: plan cross 120 800 4000 plan 65 0 1500 0
+7: PASS sustained calibrated focus 65 / 1500 Hz; 11.3684 / 9.87625 dB focus reduction
+7: PASS 96000 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.09093 / 4.43828 / 0.592549 ms
+7: plan cross 120 330 2550 plan 65 0 1500 0
+7: PASS transient calibrated focus 65 / 1500 Hz; 13.6947 / 11.0184 dB focus reduction
+7: plan cross 120 800 4000 plan 65 0 1500 0
+7: PASS sustained calibrated focus 65 / 1500 Hz; 12.281 / 9.21674 dB focus reduction
+7: PASS 192000 Hz same-sample impulse all modes, focused impulse; crossover group delay at 60/120/1000 Hz = 5.09151 / 4.43883 / 0.5928 ms
+7: plan cross 265 882 2550 plan 70 0 1500 0
+7: PASS transient calibrated focus 70 / 1500 Hz; 13.5716 / 11.5007 dB focus reduction
+7: plan cross 47 330 4000 plan 0 70 1500 0
+7: PASS sustained calibrated focus 70 / 1500 Hz; 11.6986 / 9.53572 dB focus reduction
+ 7/10 Test  #7: mb4_r009 .........................   Passed    5.67 sec
+test 8
+      Start  8: mb4_auto
+
+8: Test command: /mnt/data/MB4_R015/build-dsp/mb4_auto_tests
+8: Working Directory: /mnt/data/MB4_R015/build-dsp
+8: Test timeout computed to be: 10000000
+8: PASS internal predicted reduction 2.5994 dB
+8: PASS internal predicted reduction 5.19879 dB
+8: PASS internal predicted reduction 9.09789 dB
+8: PASS internal predicted reduction 15.5964 dB
+8: PASS actual four-band internal audio learns all occupied bands
+8: PASS real main-only audio attenuation 1.87523 dB
+8: PASS real main-only audio attenuation 3.76544 dB
+8: PASS real main-only audio attenuation 6.36615 dB
+8: PASS real main-only audio attenuation 10.3817 dB
+8: PASS preference persistence on/off, route generation, silence/level/brief event rejection, one-shot spectral source change at four rates
+ 8/10 Test  #8: mb4_auto .........................   Passed    0.28 sec
+test 9
+      Start  9: mb4_r013
+
+9: Test command: /mnt/data/MB4_R015/build-dsp/mb4_r013_tests
+9: Working Directory: /mnt/data/MB4_R015/build-dsp
+9: Test timeout computed to be: 10000000
+9: PASS 44100 Hz 1 bands: all occupied bands learned, active GR and focus
+9: PASS 44100 Hz 2 bands: all occupied bands learned, active GR and focus
+9: PASS 44100 Hz 3 bands: all occupied bands learned, active GR and focus
+9: PASS 44100 Hz 4 bands: all occupied bands learned, active GR and focus
+9: PASS 48000 Hz 1 bands: all occupied bands learned, active GR and focus
+9: PASS 48000 Hz 2 bands: all occupied bands learned, active GR and focus
+9: PASS 48000 Hz 3 bands: all occupied bands learned, active GR and focus
+9: PASS 48000 Hz 4 bands: all occupied bands learned, active GR and focus
+9: PASS 96000 Hz 1 bands: all occupied bands learned, active GR and focus
+9: PASS 96000 Hz 2 bands: all occupied bands learned, active GR and focus
+9: PASS 96000 Hz 3 bands: all occupied bands learned, active GR and focus
+9: PASS 96000 Hz 4 bands: all occupied bands learned, active GR and focus
+9: PASS 192000 Hz 1 bands: all occupied bands learned, active GR and focus
+9: PASS 192000 Hz 2 bands: all occupied bands learned, active GR and focus
+9: PASS 192000 Hz 3 bands: all occupied bands learned, active GR and focus
+9: PASS 192000 Hz 4 bands: all occupied bands learned, active GR and focus
+9: PASS Heavy same trigger, strong vs weak 1500 Hz overlap: 22.4968 / 13.2389 dB planned cut
+9: PASS same-band nonoverlap and single-conflict rejection of empty bands
+ 9/10 Test  #9: mb4_r013 .........................   Passed   11.20 sec
+test 10
+      Start 10: mb4_brand
+
+10: Test command: /mnt/data/MB4_R015/build-dsp/mb4_brand_tests
+10: Working Directory: /mnt/data/MB4_R015/build-dsp
+10: Test timeout computed to be: 10000000
+10: PASS R015 bounded soap bubble bobbing / stop reset / embedded artwork
+10: PASS UI-only duck inertia / bounded rocking / reset / preference / embedded asset
+10/10 Test #10: mb4_brand ........................   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 10
+
+Total Test time (real) =  37.87 sec
+PASS MB4 STANDALONE TESTS
+
+Focused 512 KiB stack tests: mb4_ui_contract_tests and mb4_brand_tests passed. DSP and wrapper source comparison against R014: identical. Native render not tested.

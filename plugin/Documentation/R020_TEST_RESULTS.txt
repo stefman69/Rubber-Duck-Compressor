@@ -1,0 +1,34 @@
+Internal ctest changing into directory: /tmp/rd020/build
+Test project /tmp/rd020/build
+      Start  5: mb4_ui_contract
+      Start  6: mb4_focus
+      Start  9: mb4_r013
+      Start  7: mb4_r009
+      Start  3: mb4_learn
+      Start  1: mb4_dsp
+ 1/13 Test  #5: mb4_ui_contract ..................   Passed    0.02 sec
+      Start  4: mb4_r006
+ 2/13 Test  #4: mb4_r006 .........................   Passed    5.92 sec
+      Start 13: mb4_rounded_focus
+ 3/13 Test  #3: mb4_learn ........................   Passed    7.76 sec
+      Start 12: mb4_flat_focus
+ 4/13 Test  #1: mb4_dsp ..........................   Passed    8.01 sec
+      Start 11: mb4_r019
+ 5/13 Test #12: mb4_flat_focus ...................   Passed    1.76 sec
+      Start  8: mb4_auto
+ 6/13 Test  #8: mb4_auto .........................   Passed    0.52 sec
+      Start  2: mb4_telemetry
+ 7/13 Test #13: mb4_rounded_focus ................   Passed    4.48 sec
+      Start 10: mb4_brand
+ 8/13 Test #10: mb4_brand ........................   Passed    0.01 sec
+ 9/13 Test  #2: mb4_telemetry ....................   Passed    0.50 sec
+10/13 Test #11: mb4_r019 .........................   Passed    2.56 sec
+11/13 Test  #7: mb4_r009 .........................   Passed   12.06 sec
+12/13 Test  #9: mb4_r013 .........................   Passed   17.33 sec
+13/13 Test  #6: mb4_focus ........................   Passed   22.38 sec
+
+100% tests passed, 0 tests failed out of 13
+
+Total Test time (real) =  22.39 sec
+Python packaging tests: 3 passed; mouse adapter tests: 1 passed.
+Native Windows build/host: not run.

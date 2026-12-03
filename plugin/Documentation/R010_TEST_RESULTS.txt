@@ -1,0 +1,30 @@
+R010 standalone validation
+Internal ctest changing into directory: /mnt/data/MB4_R010/build-dsp
+Test project /mnt/data/MB4_R010/build-dsp
+    Start 1: mb4_dsp
+1/8 Test #1: mb4_dsp ..........................   Passed    1.94 sec
+    Start 2: mb4_telemetry
+2/8 Test #2: mb4_telemetry ....................   Passed    0.24 sec
+    Start 3: mb4_learn
+3/8 Test #3: mb4_learn ........................   Passed    3.33 sec
+    Start 4: mb4_r006
+4/8 Test #4: mb4_r006 .........................   Passed    1.53 sec
+    Start 5: mb4_ui_contract
+5/8 Test #5: mb4_ui_contract ..................   Passed    0.01 sec
+    Start 6: mb4_focus
+6/8 Test #6: mb4_focus ........................   Passed   13.18 sec
+    Start 7: mb4_r009
+7/8 Test #7: mb4_r009 .........................   Passed    5.84 sec
+    Start 8: mb4_auto
+8/8 Test #8: mb4_auto .........................   Passed    0.01 sec
+
+100% tests passed, 0 tests failed out of 8
+
+Total Test time (real) =  26.09 sec
+
+Final editor contract after adding automatic completion / off / manual guard tests (512 KiB):
+[1/2] Building CXX object CMakeFiles/mb4_ui_contract_tests.dir/Tests/ui_contract.cpp.o
+[2/2] Linking CXX executable mb4_ui_contract_tests
+PASS actual Editor.h manual detector handlers, nested submenu tags, 1-4 visible controls, learned parameter application and host notification sequence, focus toggle/menu/learning (mock adapter)
+
+Native Windows/host behavior not tested.
