@@ -109,6 +109,33 @@ def main():
     run('cmake','--build',build,'--config','Release','--target','rubber_duck_native_check')
     checks=list(build.rglob('rubber_duck_native_check.exe'))
     if not checks: raise RuntimeError('Native smoke executable missing')
+    if os.environ.get('GITHUB_ACTIONS')=='true':
+        import tempfile, urllib.request
+        version='26.3.1'
+        expected='64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1'
+        url=f'https://github.com/pal1000/mesa-dist-win/releases/download/{version}/mesa3d-{version}-release-msvc.7z'
+        seven=shutil.which('7z') or str(Path(os.environ.get('ProgramFiles','C:/Program Files'))/'7-Zip'/'7z.exe')
+        with tempfile.TemporaryDirectory(prefix='rubber-duck-ci-gl-') as tmp:
+            tmp=Path(tmp)
+            archive=tmp/'mesa.7z'
+            unpack=tmp/'unpacked'
+            note('CI native editor: downloading pinned Mesa '+version)
+            urllib.request.urlretrieve(url,archive)
+            if hashlib.sha256(archive.read_bytes()).hexdigest()!=expected:
+                raise RuntimeError('CI Mesa SHA256 mismatch')
+            run(seven,'x',archive,'-o'+str(unpack),'-y',timeout=180)
+            candidates=[p for p in unpack.rglob('opengl32.dll') if p.parent.name.lower()=='x64']
+            if len(candidates)!=1:
+                raise RuntimeError('Expected one Mesa x64 OpenGL runtime')
+            mesa=candidates[0].parent
+            for name in ('opengl32.dll','libgallium_wgl.dll'):
+                shutil.copy2(mesa/name,checks[0].parent/name)
+            for name in ('libglapi.dll','dxil.dll'):
+                if (mesa/name).is_file():
+                    shutil.copy2(mesa/name,checks[0].parent/name)
+        os.environ['GALLIUM_DRIVER']='llvmpipe'
+        os.environ['LIBGL_ALWAYS_SOFTWARE']='1'
+        note('CI native editor: Mesa llvmpipe beside smoke host only')
     run(checks[0],binary,timeout=60)
     commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=framework,text=True).strip()
     (build/'RUBBER_DUCK_BUILD_RECEIPT.txt').write_text('iPlug2 commit: '+commit+'\nPlatform: '+platform.platform()+'\nBundle: '+str(output)+'\nSHA256: '+hashlib.sha256(binary.read_bytes()).hexdigest()+'\nNative smoke: PASS\n',encoding='utf-8')
