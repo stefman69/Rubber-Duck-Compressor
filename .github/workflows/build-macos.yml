@@ -1,0 +1,109 @@
+
+name: Build Rubber Duck for macOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-macos.yml'
+      - 'plugin/**'
+
+permissions:
+  contents: read
+
+jobs:
+  macos-vst3:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: plugin
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Prepare universal build and bundle identity
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('BUILD.py')
+          s = p.read_text()
+          old = "    flags=['-G',gen]"
+          assert s.count(old) == 1
+          s = s.replace(old, old + "\n    flags+=['-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64','-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0','-DCMAKE_OBJCXX_STANDARD=17']")
+          p.write_text(s)
+          p = Path('config.h')
+          s = p.read_text()
+          old = '#define BUNDLE_NAME "Rubber Duck"'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, '#define BUNDLE_NAME "RubberDuck"'))
+          PY
+
+      - name: Prepare dependencies and Steinberg validator
+        shell: bash
+        run: |
+          mkdir -p deps
+          git clone --recursive https://github.com/iPlug2/iPlug2.git deps/iPlug2
+          git -C deps/iPlug2 rev-parse HEAD
+          cd deps/iPlug2/Dependencies/IPlug
+          bash ./download-vst3-sdk.sh master build-validator
+          test -x VST3_SDK/validator
+
+      - name: Compile and test universal VST3
+        shell: bash
+        run: |
+          python -u BUILD.py --no-install
+
+      - name: Stage and validate macOS bundle
+        shell: bash
+        run: |
+          mkdir -p dist
+          raw=build-vst3/out/RubberDuck.vst3
+          bundle='dist/Rubber Duck.vst3'
+          ditto "$raw" "$bundle"
+          binary="$bundle/Contents/MacOS/RubberDuck"
+          test -f "$binary"
+          lipo -verify_arch arm64 x86_64 "$binary"
+          lipo -info "$binary"
+          res="$bundle/Contents/Resources"
+          mkdir -p "$res"
+          for name in duck.png bath-tiles.png soap-bubble.png; do
+            cp "Assets/$name" "$res/$name"
+            cmp "Assets/$name" "$res/$name"
+          done
+          cp resources/fonts/Roboto-Regular.ttf "$res/Roboto-Regular.ttf"
+          cmp resources/fonts/Roboto-Regular.ttf "$res/Roboto-Regular.ttf"
+          plist="$bundle/Contents/Info.plist"
+          version=$(sed -n 's/^#define PLUG_VERSION_STR "\(.*\)"$/\1/p' config.h)
+          test -n "$version"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.RubberDuck.vst3.RubberDuck' "$plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$plist"
+          plutil -lint "$plist"
+          codesign --force --sign - "$bundle"
+          codesign --verify --strict --verbose=2 "$bundle"
+          deps/iPlug2/Dependencies/IPlug/VST3_SDK/validator "$bundle" 2>&1 | tee MAC_VALIDATOR_LOG.txt
+          ditto -c -k --sequesterRsrc --keepParent "$bundle" dist/Rubber-Duck-macOS-Universal.zip
+
+      - name: Upload macOS plugin
+        uses: actions/upload-artifact@v6
+        with:
+          name: Rubber-Duck-macOS-Universal
+          path: plugin/dist/Rubber-Duck-macOS-Universal.zip
+          if-no-files-found: error
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: Rubber-Duck-macOS-build-logs
+          path: |
+            plugin/BUILD_LOG.txt
+            plugin/MAC_VALIDATOR_LOG.txt
+          if-no-files-found: ignore
