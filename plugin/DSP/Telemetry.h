@@ -16,12 +16,13 @@ class Telemetry {
   std::array<SpectrumFrame,4> queue{}; SpectrumFrame building{};
   std::atomic<unsigned> read{0},write{0},serial{0};
   std::array<std::atomic<float>,MeterCount> meter{};
+  std::array<std::atomic<float>,spectralCells> spectralMeter{};
   std::array<double,MeterCount> envelope{}; double rate=48000,decay=0; int pos=0,interval=0;
   std::atomic<unsigned> sideMask{0}, routeGeneration{0}, resetGeneration{0};
   unsigned previousRouteMask=0,frameSequence=0; bool routeKnown=false;
   std::atomic<bool> running{true},duplicateAux{false};
 public:
-  void reset(double sr){resetGeneration.fetch_add(1,std::memory_order_release);rate=std::max(8000.,sr);decay=pole(350,rate);pos=interval=0;envelope={};sideMask.store(0,std::memory_order_relaxed);for(auto& v:meter)v.store(0,std::memory_order_relaxed);serial.fetch_add(1,std::memory_order_release);}
+  void reset(double sr){resetGeneration.fetch_add(1,std::memory_order_release);rate=std::max(8000.,sr);decay=pole(350,rate);pos=interval=0;envelope={};sideMask.store(0,std::memory_order_relaxed);for(auto& v:meter)v.store(0,std::memory_order_relaxed);for(auto& v:spectralMeter)v.store(0,std::memory_order_relaxed);serial.fetch_add(1,std::memory_order_release);}
   void observeTransport(bool playing){const bool old=running.load(std::memory_order_relaxed);if(old==playing)return;reset(rate);running.store(playing,std::memory_order_release);}
   bool transportRunning()const{return running.load(std::memory_order_acquire);}
   void observeDuplicate(bool d){duplicateAux.store(d,std::memory_order_release);}
@@ -41,6 +42,8 @@ public:
     if(++pos==FFTSize){pos=0;building.sequence=++frameSequence;building.rate=rate;building.routeGeneration=routeVersion();building.resetGeneration=resetVersion();const unsigned w=write.load(std::memory_order_relaxed),next=(w+1)%queue.size();if(next!=read.load(std::memory_order_acquire)){queue[w]=building;write.store(next,std::memory_order_release);}}
   }
   unsigned meters(MeterValues& dest)const{auto s=serial.load(std::memory_order_acquire);for(int j=0;j<MeterCount;++j)dest[j]=meter[j].load(std::memory_order_relaxed);return s;}
+  void publishSpectral(const SpectralValues& gains){for(int i=0;i<spectralCells;++i)spectralMeter[i].store(gains[i],std::memory_order_relaxed);}
+  SpectralValues spectralGains()const{SpectralValues g{};for(int i=0;i<spectralCells;++i)g[i]=spectralMeter[i].load(std::memory_order_relaxed);return g;}
   unsigned sideChannels()const{return sideMask.load(std::memory_order_relaxed);}
   bool popNext(SpectrumFrame& f){auto r=read.load(std::memory_order_relaxed);if(r==write.load(std::memory_order_acquire))return false;f=queue[r];read.store((r+1)%queue.size(),std::memory_order_release);return true;}
   bool popLatest(SpectrumFrame& f){bool got=false;auto r=read.load(std::memory_order_relaxed);const auto w=write.load(std::memory_order_acquire);while(r!=w){f=queue[r];r=(r+1)%queue.size();read.store(r,std::memory_order_release);got=true;}return got;}

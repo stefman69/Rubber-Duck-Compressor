@@ -8,7 +8,7 @@ struct Capture{LearnData data;PeakProfile profile;};
 constexpr std::array<double,4> hz{65,350,1500,6500};
 std::unique_ptr<Capture> capture(double sr,int count,const std::array<double,3>& cross,const std::array<double,4>& mainAmp,const std::array<double,4>& sideAmp,bool transient,const FocusPlan& plan={},bool displaced=false){
   auto c=std::make_unique<Capture>();auto l=std::make_unique<Learner>();auto fft=std::make_unique<Spectrum>();auto frame=std::make_unique<SpectrumFrame>();frame->rate=sr;const auto tok=l->start(cross,plan);Engine e;e.reset(sr);Settings s;s.count=count;s.cross=cross;
-  for(int b=0;b<count;++b)if(plan[b].hz>0){s.band[b].focus=true;s.band[b].focusHz=plan[b].hz;s.band[b].focusQ=plan[b].q;}e.set(s);
+  for(int b=0;b<count;++b)if(plan[b].hz>0){s.band[b].focus=true;s.band[b].source=ExternalBand;s.band[b].focusHz=plan[b].hz;s.band[b].focusQ=plan[b].q;}e.set(s);
   int pos=0;for(int i=0;i<int(sr*8.05);++i){const double t=i/sr;const bool on=!transient||std::fmod(t,.4)<.08;double m=0,x=0;for(int b=0;b<4;++b){m+=mainAmp[b]*std::sin(2*pi*hz[b]*t);x+=sideAmp[b]*std::sin(2*pi*(displaced?hz[b]*1.45:hz[b])*t);}x*=on;
     if(i%64==0)l->beginBlock(sr,cross,true,tok);AnalysisSample a;e.tick(m,m,x,x,true,&a);l->push(a);frame->l[pos]=frame->r[pos]=float(m);frame->sl[pos]=frame->sr[pos]=float(x);if(++pos==FFTSize){pos=0;c->profile.add(fft->analyze(*frame),fft->analyze(*frame,true),sr);}}
   check(l->take(c->data),"capture complete");return c;

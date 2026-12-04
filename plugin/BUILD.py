@@ -47,7 +47,7 @@ def main():
     note('STAGE 1/5: Configure and compile standalone tests')
     tests=ROOT/'build-dsp'
     run('cmake','-S',ROOT,'-B',tests,*flags,'-DCMAKE_BUILD_TYPE=Release','-DMB4_PLUGIN=OFF')
-    run('cmake','--build',tests,'--config','Release','--target','mb4_tests','mb4_telemetry_tests','mb4_learn_tests','mb4_r006_tests','mb4_ui_contract_tests','mb4_focus_tests','mb4_r009_tests','mb4_auto_tests','mb4_r013_tests','mb4_brand_tests','mb4_r019_tests','mb4_flat_focus_tests','mb4_rounded_focus_tests','mb4_r021_tests','mb4_r022_tests','mb4_r023_tests','mb4_r025_tests')
+    run('cmake','--build',tests,'--config','Release','--target','mb4_tests','mb4_telemetry_tests','mb4_learn_tests','mb4_r006_tests','mb4_ui_contract_tests','mb4_focus_tests','mb4_r009_tests','mb4_auto_tests','mb4_r013_tests','mb4_brand_tests','mb4_r019_tests','mb4_flat_focus_tests','mb4_rounded_focus_tests','mb4_r021_tests','mb4_r022_tests','mb4_r023_tests','mb4_r025_tests','mb4_r027_tests')
     note('STAGE 2/5: Run every standalone test (verbose output)')
     run('ctest','--test-dir',tests,'-C','Release','--verbose','--output-on-failure')
     if args.dsp_only:
@@ -149,7 +149,7 @@ def main():
     note('PASS RUBBER DUCK VST3 BUILD AND NATIVE LOAD')
 if __name__=='__main__':
     with (ROOT/'BUILD_LOG.txt').open('w', encoding='utf-8') as LOG:
-        note('Rubber Duck R025 build / '+platform.platform())
+        note('Rubber Duck R027 build / '+platform.platform())
         try: main()
         except Exception as exc:
             note(traceback.format_exc());note('BUILD STOP: '+str(exc)); note('Build log: '+str(ROOT/'BUILD_LOG.txt'));sys.exit(1)

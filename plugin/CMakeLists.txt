@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(RubberDuck VERSION 0.1.25 LANGUAGES C CXX)
+project(RubberDuck VERSION 0.1.27 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(MB4_PLUGIN "Build iPlug2 VST3" OFF)
@@ -41,7 +41,7 @@ if(MB4_PLUGIN)
   endif()
   include("${IPLUG2_DIR}/iPlug2.cmake")
   find_package(iPlug2 REQUIRED)
-  iplug_add_plugin(${PROJECT_NAME} SOURCES MB4Dynamics.cpp MB4Dynamics.h DSP/Engine.h DSP/Telemetry.h DSP/Channels.h DSP/Learn.h DSP/AutoLearn.h UI/Editor.h UI/Branding.h UI/DuckAsset.h UI/BathArt.h resources/resource.h RESOURCES resources/fonts/Roboto-Regular.ttf resources/images/duck.png resources/images/bath-tiles.png resources/images/soap-bubble.png FORMATS VST3)
+  iplug_add_plugin(${PROJECT_NAME} SOURCES MB4Dynamics.cpp MB4Dynamics.h DSP/Engine.h DSP/Spectral.h DSP/Telemetry.h DSP/Channels.h DSP/Learn.h DSP/AutoLearn.h UI/Editor.h UI/Branding.h UI/DuckAsset.h UI/BathArt.h resources/resource.h RESOURCES resources/fonts/Roboto-Regular.ttf resources/images/duck.png resources/images/bath-tiles.png resources/images/soap-bubble.png FORMATS VST3)
   if(WIN32)
     # The final PE resource table is registered and verified by BUILD.py.
     add_executable(rubber_duck_native_check Tools/NativeCheck.cpp)
@@ -63,3 +63,6 @@ add_test(NAME mb4_r023 COMMAND mb4_r023_tests)
 
 add_executable(mb4_r025_tests Tests/r025.cpp)
 add_test(NAME mb4_r025 COMMAND mb4_r025_tests)
+
+add_executable(mb4_r027_tests Tests/r027.cpp)
+add_test(NAME mb4_r027 COMMAND mb4_r027_tests)

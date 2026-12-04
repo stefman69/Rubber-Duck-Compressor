@@ -12,7 +12,7 @@ Result run(double rate,bool enable,double mix=1,bool bypass=false,bool connected
 }
 // Measure a single steady target and external tone independently of base compression.
 double deepTone(double rate,int count,int band,double hz,double q,double depth,double mix=1,double bandMix=1,bool bypass=false,double threshold=-60,double ratio=20){
-  Engine e;e.reset(rate);Settings s;s.count=count;s.masterMix=mix;auto& b=s.band[band];b.focus=depth>0;b.focusHz=hz;b.focusQ=q;b.focusDepth=depth;b.threshold=threshold;b.ratio=ratio;b.focusThreshold=b.threshold;b.focusRatio=b.ratio;b.range=0;b.knee=0;b.rms=true;b.attack=1;b.release=100;b.mix=bandMix;b.bypass=bypass;e.set(s);
+  Engine e;e.reset(rate);Settings s;s.count=count;s.masterMix=mix;auto& b=s.band[band];b.source=ExternalBand;b.focus=depth>0;b.focusHz=hz;b.focusQ=q;b.focusDepth=depth;b.threshold=threshold;b.ratio=ratio;b.focusThreshold=b.threshold;b.focusRatio=b.ratio;b.range=0;b.knee=0;b.rms=true;b.attack=1;b.release=100;b.mix=bandMix;b.bypass=bypass;e.set(s);
   double xx=0,yy=0;const int n=int(rate*2),start=int(rate);for(int i=0;i<n;++i){const double phase=2*pi*hz*i/rate;auto y=e.tick(.2*std::sin(phase),.2*std::sin(phase),.99*std::sin(phase),.99*std::sin(phase),true);check(std::isfinite(y[0]),"finite deep output");if(i>=start){xx+=y[0]*std::sin(phase);yy+=y[0]*std::cos(phase);}}return std::hypot(xx,yy)*2/(n-start);
 }
 int main(){try{

@@ -127,27 +127,28 @@ struct FlatFocus {
   }
   double tick(int ch,double x){for(int i=0;i<flatOrder;++i)x=states[ch][i].tick(x,c[i]);return x;}
 };
-struct Band { double threshold=-18,ratio=1,attack=10,release=100,knee=6,makeup=0,range=24,mix=1; int source=InternalBand; bool rms=false,bypass=false,solo=false; bool focus=false,focusFlat=false; double focusHz=1000,focusQ=2,focusDepth=12,focusWidth=0,focusThreshold=defaultFocusThreshold,focusRatio=defaultFocusRatio; };
+struct Band { double threshold=-18,ratio=1,attack=10,release=100,knee=6,makeup=0,range=24,mix=1; int source=InternalBand; bool rms=false,bypass=false,solo=false; bool spectral=false; bool focus=false,focusFlat=false; double focusHz=1000,focusQ=2,focusDepth=12,focusWidth=0,focusThreshold=defaultFocusThreshold,focusRatio=defaultFocusRatio; };
 struct Settings { std::array<double,3> cross{120,800,4000}; std::array<Band,4> band{}; double output=0, masterMix=1; int audition=-1,count=4; };
 struct BandState { double reduction=0,rmsPower=0,blend=1,solo=1,makeup=0; int source=-1; bool rms=false; double attack=0,release=0; };
+#include "Spectral.h"
 struct FocusState {
   std::array<FocusFilter,2> main{},side{};
   FlatFocus flat{},rounded{};double flatBlend=0,shapeBlend=0,span=0;
   double hz=1000,q=2,k=.5,a1=1,a2=0,a3=0,reduction=0,rms=0,blend=0,detector=0,effective=0;
-  int countdown=0;bool initialized=false;
+  int countdown=0;bool initialized=false,external=false;
   void coefficients(double rate){k=1./q;const double g=std::tan(pi*hz/rate);a1=1./(1.+g*(g+k));a2=g*a1;a3=g*a2;}
 };
 class EngineCore {
   double sr=48000,smooth=0,rmsPole=0,output=0,masterMix=1; int countdown=0;
   Settings p{}; std::array<double,3> current{}; std::array<LR,3> filters{};
   std::array<Tree,2> main{},side{}; std::array<BandState,4> state{};
-  std::array<FocusState,4> focus{};
+  std::array<FocusState,4> focus{}; SpectralBank spectral;
   bool initialized=false, sideWasConnected=false;
   std::array<double,5> listen{1,0,0,0,0};
   Quad effective{}, detector{};
   void updateFilters(){for(int i=0;i<3;++i)filters[i].set(current[i],sr);}
 public:
-  void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); rmsPole=pole(10,sr); main={};side={};state={};focus={}; initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
+  void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); rmsPole=pole(10,sr); main={};side={};state={};focus={};spectral.reset(sr); initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
   void set(Settings v){
     // Disjoint ranges in the wrapper; still enforce ordering and Nyquist here.
     v.cross[2]=std::clamp(v.cross[2],60.,sr*.45);
@@ -160,7 +161,7 @@ public:
   }
   std::array<double,2> tick(double l,double r,double sl,double srIn,bool sc,AnalysisSample* analysis=nullptr){
     if(!initialized)set(p);
-    if(sc!=sideWasConnected){side={};for(int i=0;i<4;++i){if(p.band[i].source>=ExternalBand)state[i].rmsPower=0;focus[i].side={};focus[i].rms=0;}sideWasConnected=sc;}
+    if(sc!=sideWasConnected){side={};spectral.clearSide();for(int i=0;i<4;++i){if(p.band[i].source>=ExternalBand)state[i].rmsPower=0;if(p.band[i].source>=ExternalBand){focus[i].side={};focus[i].rms=0;}}sideWasConnected=sc;}
     bool moving=false;
     for(int i=0;i<3;++i){if(current[i]!=p.cross[i]){moving=true; current[i]=p.cross[i]+smooth*(current[i]-p.cross[i]); if(std::abs(current[i]-p.cross[i])<1e-5)current[i]=p.cross[i];}}
     if(moving){if(--countdown<=0 || current==p.cross){updateFilters();countdown=16;}}
@@ -169,6 +170,7 @@ public:
     if(analysis){analysis->mainPeak=std::max(std::abs(l),std::abs(r));analysis->fullSidePeak=sc?std::max(std::abs(sl),std::abs(srIn)):0.;for(int i=0;i<4;++i){analysis->mainPower[i]=.5*(a[i]*a[i]+b[i]*b[i]);analysis->sidePower[i]=.5*(c[i]*c[i]+d[i]*d[i]);analysis->sidePeak[i]=std::max(std::abs(c[i]),std::abs(d[i]));}}
     bool any=false;for(int j=0;j<p.count;++j)any|=p.band[j].solo;
     std::array<double,2> dry{}, wetOut{}, audition{};
+    std::array<std::array<double,2>,4> spectralWet{};
     Quad focusDelta{};
     const int selected=std::clamp(p.audition+1,0,4);
     for(int j=0;j<5;++j){const double target=j==selected?1.:0.;listen[j]=target+smooth*(listen[j]-target);}
@@ -180,7 +182,7 @@ public:
       double power=std::max(x*x,y*y);s.rmsPower=power+rmsPole*(s.rmsPower-power);
       double level=v.rms?10.*std::log10(std::max(s.rmsPower,1e-24)):db(std::max(std::abs(x),std::abs(y)));
       detector[i]=v.rms?std::sqrt(std::max(s.rmsPower,0.)):std::max(std::abs(x),std::abs(y));
-      double target=curve(level,v.threshold,std::max(1.,v.ratio),std::max(0.,v.knee),std::max(0.,v.range));
+      double target=spectralActive(v)?0.:curve(level,v.threshold,std::max(1.,v.ratio),std::max(0.,v.knee),std::max(0.,v.range));
       const double t=target<s.reduction?s.attack:s.release;s.reduction=target+t*(s.reduction-target);
       const double blend=v.bypass?0.:std::clamp(v.mix,0.,1.);s.blend=blend+smooth*(s.blend-blend);
       const double sol=(!any||v.solo)?1.:0.;s.solo=sol+smooth*(s.solo-sol);
@@ -203,10 +205,12 @@ public:
         if(f.flatBlend<1e-7)f.flatBlend=0;
         f.shapeBlend=(v.focusFlat?1.:0.)+smooth*(f.shapeBlend-(v.focusFlat?1.:0.));
         if(f.shapeBlend<1e-7)f.shapeBlend=0;if(f.shapeBlend>1.-1e-7)f.shapeBlend=1;
-        const double fl=f.side[0].tick(sc?sl:0,f.a1,f.a2,f.a3,f.k),fr=f.side[1].tick(sc?srIn:0,f.a1,f.a2,f.a3,f.k);
+        const bool external=v.source>=ExternalBand, available=!external||sc;
+        if(f.external!=external){f.side={};f.rms=0.;f.external=external;}
+        const double fl=f.side[0].tick(external?(sc?sl:0.):l,f.a1,f.a2,f.a3,f.k),fr=f.side[1].tick(external?(sc?srIn:0.):r,f.a1,f.a2,f.a3,f.k);
         const double power=std::max(fl*fl,fr*fr);f.rms=power+rmsPole*(f.rms-power);
-        f.detector=sc?(v.rms?std::sqrt(std::max(0.,f.rms)):std::max(std::abs(fl),std::abs(fr))):0.;
-        const double target=v.focus&&sc?curve(db(f.detector),v.focusThreshold,std::max(1.,v.focusRatio),v.knee,std::clamp(v.focusDepth,0.,maxFocusDepth)):0.;
+        f.detector=available?(v.rms?std::sqrt(std::max(0.,f.rms)):std::max(std::abs(fl),std::abs(fr))):0.;
+        const double target=v.focus&&available?curve(db(f.detector),v.focusThreshold,std::max(1.,v.focusRatio),v.knee,std::clamp(v.focusDepth,0.,maxFocusDepth)):0.;
         const double t=target<f.reduction?s.attack:s.release;f.reduction=target+t*(f.reduction-target);
         const double enable=v.focus?1.:0.;f.blend=enable+smooth*(f.blend-enable);
         // Focus acts on the reconstructed wet signal, so adjacent crossover
@@ -215,10 +219,16 @@ public:
         f.effective=db(1.+masterMix*focusDelta[i]);
       }else if(f.initialized){f={};}
       dry[0]+=a[i]*s.solo;dry[1]+=b[i]*s.solo;
+      spectralWet[i]={a[i]*wetGain,b[i]*wetGain};
       wetOut[0]+=a[i]*gain*s.solo;wetOut[1]+=b[i]*gain*s.solo;
     }
     if(analysis)for(int i=0;i<4;++i)analysis->focusPeak[i]=i<p.count?focus[i].detector:0.;
     for(int i=p.count;i<4;++i){effective[i]=detector[i]=0;if(focus[i].initialized)focus[i]={};}
+    const bool spectralRunning=spectral.tick(spectralWet,p,current,state,sl,srIn,sc,masterMix,effective);
+    // Add only the spectral delta from the wet branch. This preserves the
+    // original scalar-compression path bit-for-bit with spectral mode off.
+    if(spectralRunning)for(int i=0;i<p.count;++i){const auto& s=state[i];const double g=amp(s.reduction+s.makeup),blend=s.blend*s.solo;
+      wetOut[0]+=(spectralWet[i][0]-a[i]*g)*blend;wetOut[1]+=(spectralWet[i][1]-b[i]*g)*blend;}
     for(int i=0;i<p.count;++i){auto& f=focus[i];if(!f.initialized)continue;
       if(f.flatBlend>0&&f.shapeBlend>0)f.flat.update(f.hz,f.q,std::max(.001,f.span),1.+focusDelta[i],sr);
       else if(f.flat.gain>=0)f.flat={};
@@ -231,6 +241,7 @@ public:
     output=p.output+smooth*(output-p.output); const double g=amp(output);
     return {((dry[0]+masterMix*(wetOut[0]-dry[0]))*listen[0]+audition[0])*g,((dry[1]+masterMix*(wetOut[1]-dry[1]))*listen[0]+audition[1])*g};
   }
+  SpectralValues spectralGains()const{return spectral.gains();}
   double focusReduction(int band)const{return focus[band].effective;}
   double focusDetector(int band)const{return focus[band].detector;}
   double detectorAmplitude(int band)const{return detector[band];}
@@ -245,6 +256,7 @@ public:
   void reset(double sr){rate=sr;core.reset(sr);previous.reset(sr);count=remaining=0;}
   void set(Settings p){p.count=std::clamp(p.count,1,4);if(count&&count!=p.count){previous=core;core.reset(rate);total=remaining=std::max(1,int(rate*.015));}count=p.count;core.set(p);}
   std::array<double,2> tick(double l,double r,double sl,double sr,bool sc,AnalysisSample* a=nullptr){auto y=core.tick(l,r,sl,sr,sc,a);if(remaining){auto old=previous.tick(l,r,sl,sr,sc);const double t=1.-double(remaining--)/total;for(int i=0;i<2;++i)y[i]=old[i]+t*(y[i]-old[i]);}return y;}
+  SpectralValues spectralGains()const{return core.spectralGains();}
   double focusReduction(int b)const{return core.focusReduction(b);}
   double focusDetector(int b)const{return core.focusDetector(b);}
   double detectorAmplitude(int b)const{return core.detectorAmplitude(b);}

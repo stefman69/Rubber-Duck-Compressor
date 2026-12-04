@@ -26,9 +26,9 @@ inline bool writeParam(MB4Dynamics& p,int id,double value){auto* par=p.GetParam(
   p.BeginInformHostOfParamChangeFromUI(id);p.SendParameterValueFromUI(id,norm);p.EndInformHostOfParamChangeFromUI(id);
   p.SendParameterValueFromDelegate(id,par->GetNormalized(),true);return std::abs(par->GetNormalized()-norm)<.001;
 }
-inline mb4::Band bandOf(MB4Dynamics& p,int b){mb4::Band q;auto v=[&](int f){return p.GetParam(idx(b,f))->Value();};q.threshold=v(Threshold);q.ratio=v(Ratio);q.knee=v(Knee);q.range=v(Range);q.mix=v(Mix)/100.;q.source=int(v(Detector));q.bypass=v(Bypass)!=0;q.focus=p.GetParam(focusIdx(b,FocusEnable))->Value()!=0;q.focusHz=p.GetParam(focusIdx(b,FocusHz))->Value();q.focusQ=p.GetParam(focusIdx(b,FocusQ))->Value();q.focusDepth=p.GetParam(focusIdx(b,FocusDepth))->Value();q.focusWidth=p.GetParam(widthIdx(b))->Value();q.focusFlat=p.GetParam(shapeIdx(b))->Value()!=0;q.focusThreshold=p.GetParam(focusThresholdIdx(b))->Value();q.focusRatio=p.GetParam(focusRatioIdx(b))->Value();return q;}
+inline mb4::Band bandOf(MB4Dynamics& p,int b){mb4::Band q;auto v=[&](int f){return p.GetParam(idx(b,f))->Value();};q.threshold=v(Threshold);q.ratio=v(Ratio);q.knee=v(Knee);q.range=v(Range);q.mix=v(Mix)/100.;q.source=int(v(Detector));q.bypass=v(Bypass)!=0;q.spectral=p.GetParam(spectralIdx(b))->Value()!=0;q.focus=p.GetParam(focusIdx(b,FocusEnable))->Value()!=0;q.focusHz=p.GetParam(focusIdx(b,FocusHz))->Value();q.focusQ=p.GetParam(focusIdx(b,FocusQ))->Value();q.focusDepth=p.GetParam(focusIdx(b,FocusDepth))->Value();q.focusWidth=p.GetParam(widthIdx(b))->Value();q.focusFlat=p.GetParam(shapeIdx(b))->Value()!=0;q.focusThreshold=p.GetParam(focusThresholdIdx(b))->Value();q.focusRatio=p.GetParam(focusRatioIdx(b))->Value();return q;}
 struct Display {
-  mb4::Spectrum fft;mb4::SpectrumFrame frame;std::array<float,mb4::Bins> spec{},sideSpec{},outputSpec{};mb4::MeterValues meters{};
+  mb4::Spectrum fft;mb4::SpectrumFrame frame;std::array<float,mb4::Bins> spec{},sideSpec{},outputSpec{};mb4::MeterValues meters{};mb4::SpectralValues spectralGains{};
   double rate=48000;unsigned seq=0,mask=0;bool valid=false,live=false,showSide=true,duplicate=false,showDucks=DuckPreference::load();std::filesystem::path duckPrefPath=DuckPreference::path();unsigned resetSeen=0;using Clock=std::chrono::steady_clock;Clock::time_point last=Clock::now(),lastSpectrum=last;
   mb4::PeakProfile profile,longProfile;std::unique_ptr<mb4::LongSpectrum> longFFT;mb4::Guess guess;unsigned token=0;bool hasGuess=false,appliedGuess=false,editedDuringLearn=false,secondPass=false,internal=false,manualPending=false;std::array<double,NumParams> before{};std::array<double,3> proposed{};mb4::FocusPlan focusPlan{};int learnedCount=4;std::string learnStatus="Waiting for audio"; IControl* strengthControl=nullptr;IControl* graphControl=nullptr;bool strengthVisible=false,attached=false;
   // Per-instance safety: the global Auto Apply preference is not permission to
@@ -88,7 +88,7 @@ struct Display {
       if(p.autoApplyLearn&&!settingsProtected&&!editedDuringLearn&&(internal||mask)&&compressionUnchanged(before,current))apply(p);else learnStatus=editedDuringLearn?"Manual compression edits kept - guess ready": "Guess ready - Settings > Apply recommendation";
     }else{char t[96];std::snprintf(t,sizeof(t),"Learning %s: %d%%",secondPass?"crossovers / focus":internal?"main audio dynamics":"sidechain peaks",p.learner.percent());learnStatus=t;}}
   void poll(MB4Dynamics& p){auto& t=p.telemetry;auto now=Clock::now();auto s=t.meters(meters);if(s!=seq){seq=s;last=now;live=true;}if(now-last>std::chrono::milliseconds(500)){meters.fill(0);live=false;}
-    duplicate=t.duplicateSide();
+    duplicate=t.duplicateSide();spectralGains=t.spectralGains();
     if(!t.transportRunning()){live=false;valid=false;mask=0;meters.fill(0);spec.fill(-120);sideSpec.fill(-120);outputSpec.fill(-120);for(int n=0;n<4&&t.popNext(frame);++n){}return;}
     mask=live?t.sideChannels():0;
     const unsigned route=t.routeVersion(), epoch=t.resetVersion();if(epoch!=resetSeen){resetSeen=epoch;valid=false;spec.fill(-120);sideSpec.fill(-120);outputSpec.fill(-120);if(longFFT)longFFT->clear();if(token){const bool edited=editedDuringLearn||!compressionUnchanged(before,params(p));sourceChanged(p);if(edited){manualPending=false;p.learnAttempted=true;learnStatus="Manual edits retained after audio reset";}}}
@@ -113,7 +113,7 @@ class Graph final:public IControl {
   static constexpr std::array<double,7> qs{.5,1,2,3,4,8,12};
   static constexpr std::array<double,19> depths{3,6,9,12,15,18,24,30,36,42,48,54,60,70,80,90,100,110,120};
   double center(int b)const{return mb4::focusCenter(plug.GetParam(focusIdx(b,FocusHz))->Value(),crossOf(plug),countOf(plug),b,d.rate);}
-  void focusMenu(float x,float y){menuHz=mb4::graphFrequency((x-mRECT.L)/mRECT.W());menuBand=mb4::bandAt(menuHz,crossOf(plug),countOf(plug));auto q=bandOf(plug,menuBand);auto& menu=GetUI()->GetPromptMenu();menu.Clear();char name[96];std::snprintf(name,sizeof(name),"Band %d: focus at %.0f Hz",menuBand+1,menuHz);menu.AddItem(new IPopupMenu::Item(name,0,701),-1);menu.AddItem(new IPopupMenu::Item(q.focus?"Disable SC Focus":"Enable SC Focus",0,702),-1);
+  void focusMenu(float x,float y){menuHz=mb4::graphFrequency((x-mRECT.L)/mRECT.W());menuBand=mb4::bandAt(menuHz,crossOf(plug),countOf(plug));auto q=bandOf(plug,menuBand);auto& menu=GetUI()->GetPromptMenu();menu.Clear();char name[96];std::snprintf(name,sizeof(name),"Band %d: focus at %.0f Hz",menuBand+1,menuHz);menu.AddItem(new IPopupMenu::Item(name,0,701),-1);menu.AddItem(new IPopupMenu::Item(q.focus?"Disable Focus":"Enable Focus",0,702),-1);
     auto* qm=new IPopupMenu();auto* dm=new IPopupMenu();for(int i=0;i<7;++i){char t[24];std::snprintf(t,sizeof(t),"Q %.2g",qs[i]);qm->AddItem(new IPopupMenu::Item(t,std::abs(q.focusQ-qs[i])<.01?IPopupMenu::Item::kChecked:0,710+i),-1);}for(int i=0;i<int(depths.size());++i){char t[24];std::snprintf(t,sizeof(t),"%.0f dB",depths[i]);dm->AddItem(new IPopupMenu::Item(t,std::abs(q.focusDepth-depths[i])<.01?IPopupMenu::Item::kChecked:0,720+i),-1);}menu.AddItem(new IPopupMenu::Item("Focus Q",qm),-1);menu.AddItem(new IPopupMenu::Item("Maximum extra cut",dm),-1);auto* wm=new IPopupMenu();for(int i=0;i<int(widths.size());++i){char t[40];if(i==0)std::snprintf(t,sizeof(t),"Original bell (zero width)");else std::snprintf(t,sizeof(t),"%.3g octaves",widths[i]);wm->AddItem(new IPopupMenu::Item(t,std::abs(q.focusWidth-widths[i])<.006?IPopupMenu::Item::kChecked:0,750+i),-1);}menu.AddItem(new IPopupMenu::Item("Valley width",wm),-1);auto* sm=new IPopupMenu();sm->AddItem(new IPopupMenu::Item("Rounded valley",!q.focusFlat?IPopupMenu::Item::kChecked:0,770),-1);sm->AddItem(new IPopupMenu::Item("Flat bottom",q.focusFlat?IPopupMenu::Item::kChecked:0,771),-1);menu.AddItem(new IPopupMenu::Item("Focus shape",sm),-1);
     auto* tm=new IPopupMenu();auto* rm=new IPopupMenu();char title[64];
     for(int i=0;i<int(focusThresholds.size());++i){char t[32];std::snprintf(t,sizeof(t),"%.0f dB",focusThresholds[i]);tm->AddItem(new IPopupMenu::Item(t,std::abs(q.focusThreshold-focusThresholds[i])<.05?IPopupMenu::Item::kChecked:0,800+i),-1);}
@@ -142,12 +142,12 @@ public:
   void Draw(IGraphics& g) override {
     const int count=countOf(plug);const auto boundaries=mb4::boundaryIndices(count);const auto cross=crossOf(plug);g.FillRect(tub,mRECT);float a=mRECT.L;
     std::array<double,4> target{};std::array<mb4::Band,4> bands{};
-    for(int j=0;j<count;++j){float b=j==count-1?mRECT.R:px(cross[boundaries[j]]);bands[j]=bandOf(plug,j);const auto& q=bands[j];target[j]=mb4::previewReduction(mb4::db(d.meters[10+j]),q,plug.GetParam(MasterMix)->Value()/100.);if(!d.live)target[j]=0;
+    for(int j=0;j<count;++j){float b=j==count-1?mRECT.R:px(cross[boundaries[j]]);bands[j]=bandOf(plug,j);const auto& q=bands[j];target[j]=mb4::previewReduction(mb4::db(d.meters[10+j]),q,plug.GetParam(MasterMix)->Value()/100.);if(!d.live||mb4::spectralActive(q))target[j]=0;
       const bool ext=q.source>=mb4::ExternalBand;float y=ext?sy(q.threshold):py(q.threshold);line(g,ext?scColor:colors[j],a,y,b,y,1.5f);if(d.live){const double detectorDb=mb4::db(d.meters[10+j]);float dy=ext?sy(detectorDb):py(detectorDb);g.FillCircle(ext?scColor:colors[j],(a+b)*.5f,dy,3.5f);}
       a=b;}
     for(int db:{-120,-90,-60,-30,0}){line(g,tubGrid,mRECT.L,py(db),mRECT.R,py(db));char t[16];std::snprintf(t,sizeof(t),"%d dB",db);if(py(db)>mRECT.T+56)label(g,IRECT(mRECT.R-49,py(db)-13,mRECT.R-3,py(db)+2),t,10,muted);if(d.mask&&d.showSide&&sy(db)>mRECT.T+56)label(g,IRECT(mRECT.L+3,sy(db)-6,mRECT.L+46,sy(db)+8),t,10,scColor);}
     for(int hz:{20,50,100,200,500,1000,2000,5000,10000,20000}){float x=px(hz);if(hz==100||hz==1000||hz==10000)line(g,tubGrid,x,mRECT.T+18,x,mRECT.B-24);}
-    auto response=[&](double f){const int b=mb4::bandAt(f,cross,count);double v=target[b];if(d.live)for(int j=0;j<count;++j)if(bands[j].focus)v+=mb4::shapedFocusResponse(f,center(j),bands[j].focusQ,bands[j].focusWidth,-d.meters[14+j],d.rate,bands[j].focusFlat);return v;};
+    auto response=[&](double f){const int b=mb4::bandAt(f,cross,count);double v=target[b];if(d.live&&mb4::spectralActive(bands[b])){double local=0.;for(int i=0;i<mb4::spectralCells;++i){const double hz=mb4::spectralHz(i);if(mb4::bandAt(hz,cross,count)==b)local+=mb4::spectralResponse(f,hz,d.spectralGains[i],d.rate);}const auto& q=bands[b];if(!q.bypass)v+=mb4::db(1.+q.mix*plug.GetParam(MasterMix)->Value()/100.*(mb4::amp(local)-1.));}if(d.live)for(int j=0;j<count;++j)if(bands[j].focus)v+=mb4::shapedFocusResponse(f,center(j),bands[j].focusQ,bands[j].focusWidth,-d.meters[14+j],d.rate,bands[j].focusFlat);return v;};
     auto now=Display::Clock::now();float dt=std::chrono::duration<float>(now-lastDuck).count();lastDuck=now;
     bubbles.advance(d.valid&&d.live,dt);
     // Measured input and output traces remain exact; foam is decorative.
@@ -251,6 +251,14 @@ public:
   }
 };
 // Native popup uses the same automatable parameter IDs as R003.
+class SpectralToggle final:public IControl {
+  MB4Dynamics& p;int band;
+public:
+  SpectralToggle(const IRECT& r,MB4Dynamics& plug,int b):IControl(r),p(plug),band(b){}
+  bool IsDirty()override{return true;}
+  void OnMouseDown(float,float,const IMouseMod& m)override{if(m.L&&p.GetParam(idx(band,Detector))->Value()>=mb4::ExternalBand){writeParam(p,spectralIdx(band),!p.GetParam(spectralIdx(band))->Value());SetDirty(false);}}
+  void Draw(IGraphics& g)override{const bool ext=p.GetParam(idx(band,Detector))->Value()>=mb4::ExternalBand;const bool on=p.GetParam(spectralIdx(band))->Value()!=0;g.FillRoundRect(ext&&on?accent:grid,mRECT,3);label(g,mRECT,!ext?"Internal":on?"Spectral SC":"Full band",11,ext?ink:muted);}
+};
 class DetectorSelect final:public IControl {
   MB4Dynamics& p;Display& d;int band;
 public:
@@ -311,7 +319,7 @@ class FocusToggle final:public IControl {
 public:FocusToggle(const IRECT& r,MB4Dynamics& plug,Display& display,int b):IControl(r),p(plug),d(display),band(b){}
   bool IsDirty()override{return true;}
   void OnMouseDown(float,float,const IMouseMod& m)override{if(m.L){writeParam(p,focusIdx(band,FocusEnable),!bandOf(p,band).focus);SetDirty(false);}}
-  void Draw(IGraphics& g)override{bool on=bandOf(p,band).focus;g.FillRect(on?scColor:grid,mRECT);char t[48];if(on)std::snprintf(t,sizeof(t),"Focus -%.1f dB",d.meters[14+band]);else std::snprintf(t,sizeof(t),"SC Focus OFF");label(g,mRECT,t,11,on?foam:ink);}
+  void Draw(IGraphics& g)override{bool on=bandOf(p,band).focus;g.FillRect(on?scColor:grid,mRECT);char t[48];if(on)std::snprintf(t,sizeof(t),"Focus -%.1f dB",d.meters[14+band]);else std::snprintf(t,sizeof(t),"Focus OFF");label(g,mRECT,t,11,on?foam:ink);}
 };
 class Listen final:public IControl {
   MB4Dynamics& p;int band;
@@ -357,7 +365,7 @@ class Wordmark final:public IControl {IBitmap art;bool displayFont;
 public:Wordmark(const IRECT& r,const IBitmap& a,bool font):IControl(r),art(a),displayFont(font){SetIgnoreMouse(true);}void Draw(IGraphics& g)override{
     g.FillRoundRect(panel,mRECT,8);if(art.IsValid())g.DrawFittedBitmap(art,IRECT(mRECT.L+4,mRECT.T+3,mRECT.L+39,mRECT.B-3));
     g.DrawText(IText(19,ink,displayFont?"DuckDisplay":"Roboto-Regular"),"Rubber Duck",IRECT(mRECT.L+40,mRECT.T,mRECT.R-1,mRECT.T+24));
-    label(g,IRECT(mRECT.L+40,mRECT.T+22,mRECT.R-1,mRECT.B),"COMPRESSOR  /  R025",10,muted);
+    label(g,IRECT(mRECT.L+40,mRECT.T+22,mRECT.R-1,mRECT.B),"COMPRESSOR  /  R027",10,muted);
   }};
 inline void layout(MB4Dynamics& p,IGraphics* g){
   g->AttachPanelBackground(bg);g->LoadFont("Roboto-Regular",ROBOTO_FN);
@@ -384,7 +392,7 @@ inline void layout(MB4Dynamics& p,IGraphics* g){
   const char* names[4][4]={{"FULL RANGE","","",""},{"LOW","HIGH","",""},{"LOW","MID","HIGH",""},{"LOW","LOW MID","HIGH MID","HIGH"}};
   for(int n=1;n<=4;++n){auto attach=[&](IControl* c){g->AttachControl(c);d->controls[n-1].push_back(c);};
     const float w=1024.f/n;
-    for(int b=0;b<n;++b){float x=8+b*w;auto c=colors[b];float right=x+w-8;attach(new Plaque(IRECT(x,474,right,496),names[n-1][b],17,bandInk[b]));attach(new Meter(IRECT(x+12,497,right-12,524),*d,4+b,1,c,true));
+    for(int b=0;b<n;++b){float x=8+b*w;auto c=colors[b];float right=x+w-8;attach(new Plaque(IRECT(x,474,right-91,496),names[n-1][b],17,bandInk[b]));attach(new SpectralToggle(IRECT(right-88,475,right-2,495),p,b));attach(new Meter(IRECT(x+12,497,right-12,524),*d,4+b,1,c,true));
       attach(new DetectorSelect(IRECT(x+4,526,right-4,550),p,*d,b));
       for(int f=0;f<8;++f){float cell=(w-8)/4,xx=x+cell*(f%4),yy=552+67*(f/4);auto compact=style(c).WithLabelText(text(n==4?10:12).WithVAlign(EVAlign::Top)).WithValueText(text(n==4?11:13).WithVAlign(EVAlign::Bottom));attach(new IVKnobControl(IRECT(xx,yy,xx+cell-2,yy+65),idx(b,f),fields[f],compact));}
       float cell=(w-8)/3;attach(new IVKnobControl(IRECT(x,687,x+cell-1,733),idx(b,Mode),"Peak/RMS",style(c)));

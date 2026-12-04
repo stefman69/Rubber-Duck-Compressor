@@ -16,10 +16,11 @@ constexpr int MasterMix=BandStart+4*Fields;
 constexpr int BandCount=MasterMix+1;
 enum FocusField {FocusEnable,FocusHz,FocusQ,FocusDepth,FocusFields};
 constexpr int focusIdx(int b,int f){return BandCount+1+b*FocusFields+f;}
-constexpr int FocusWidthStart=BandCount+1+4*FocusFields;constexpr int widthIdx(int b){return FocusWidthStart+b;}constexpr int FocusShapeStart=FocusWidthStart+4;constexpr int shapeIdx(int b){return FocusShapeStart+b;}constexpr int FocusThresholdStart=FocusShapeStart+4;constexpr int focusThresholdIdx(int b){return FocusThresholdStart+b;}constexpr int FocusRatioStart=FocusThresholdStart+4;constexpr int focusRatioIdx(int b){return FocusRatioStart+b;}constexpr int NumParams=FocusRatioStart+4;static_assert(FocusThresholdStart==78 && NumParams==86,"append-only parameter layout");
+constexpr int FocusWidthStart=BandCount+1+4*FocusFields;constexpr int widthIdx(int b){return FocusWidthStart+b;}constexpr int FocusShapeStart=FocusWidthStart+4;constexpr int shapeIdx(int b){return FocusShapeStart+b;}constexpr int FocusThresholdStart=FocusShapeStart+4;constexpr int focusThresholdIdx(int b){return FocusThresholdStart+b;}constexpr int FocusRatioStart=FocusThresholdStart+4;constexpr int focusRatioIdx(int b){return FocusRatioStart+b;}constexpr int SpectralStart=FocusRatioStart+4;constexpr int spectralIdx(int b){return SpectralStart+b;}constexpr int NumParams=SpectralStart+4;static_assert(FocusThresholdStart==78 && SpectralStart==86 && NumParams==90,"append-only parameter layout");
 class MB4Dynamics final : public Plugin {
 public:
   MB4Dynamics(const InstanceInfo& info);
+  int UnserializeState(const IByteChunk& chunk,int startPos) override;
   mb4::Telemetry telemetry;
   mb4::Learner learner;
   // Main-thread preferences and one-shot state; not part of saved parameter IDs.
