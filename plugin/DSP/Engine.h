@@ -243,6 +243,7 @@ public:
     output=p.output+smooth*(output-p.output); const double g=amp(output);
     return {((dry[0]+masterMix*(wetOut[0]-dry[0]))*listen[0]+audition[0])*g,((dry[1]+masterMix*(wetOut[1]-dry[1]))*listen[0]+audition[1])*g};
   }
+  SpectralValues internalCenters()const{return internalPeaks.centers();}
   SpectralValues spectralGains()const{auto g=spectral.gains(),i=internalPeaks.gains();for(int k=0;k<spectralCells;++k)g[k]+=i[k];return g;}
   double focusReduction(int band)const{return focus[band].effective;}
   double focusDetector(int band)const{return focus[band].detector;}
@@ -258,6 +259,7 @@ public:
   void reset(double sr){rate=sr;core.reset(sr);previous.reset(sr);count=remaining=0;}
   void set(Settings p){p.count=std::clamp(p.count,1,4);if(count&&count!=p.count){previous=core;core.reset(rate);total=remaining=std::max(1,int(rate*.015));}count=p.count;core.set(p);}
   std::array<double,2> tick(double l,double r,double sl,double sr,bool sc,AnalysisSample* a=nullptr){auto y=core.tick(l,r,sl,sr,sc,a);if(remaining){auto old=previous.tick(l,r,sl,sr,sc);const double t=1.-double(remaining--)/total;for(int i=0;i<2;++i)y[i]=old[i]+t*(y[i]-old[i]);}return y;}
+  SpectralValues internalCenters()const{return core.internalCenters();}
   SpectralValues spectralGains()const{return core.spectralGains();}
   double focusReduction(int b)const{return core.focusReduction(b);}
   double focusDetector(int b)const{return core.focusDetector(b);}

@@ -28,7 +28,7 @@ inline bool writeParam(MB4Dynamics& p,int id,double value){auto* par=p.GetParam(
 }
 inline mb4::Band bandOf(MB4Dynamics& p,int b){mb4::Band q;auto v=[&](int f){return p.GetParam(idx(b,f))->Value();};q.threshold=v(Threshold);q.ratio=v(Ratio);q.knee=v(Knee);q.range=v(Range);q.mix=v(Mix)/100.;q.source=int(v(Detector));q.bypass=v(Bypass)!=0;q.spectral=q.source==mb4::InternalBand||(q.source>=mb4::ExternalBand&&p.GetParam(spectralIdx(b))->Value()!=0);q.focus=p.GetParam(focusIdx(b,FocusEnable))->Value()!=0;q.focusHz=p.GetParam(focusIdx(b,FocusHz))->Value();q.focusQ=p.GetParam(focusIdx(b,FocusQ))->Value();q.focusDepth=p.GetParam(focusIdx(b,FocusDepth))->Value();q.focusWidth=p.GetParam(widthIdx(b))->Value();q.focusFlat=p.GetParam(shapeIdx(b))->Value()!=0;q.focusThreshold=p.GetParam(focusThresholdIdx(b))->Value();q.focusRatio=p.GetParam(focusRatioIdx(b))->Value();return q;}
 struct Display {
-  mb4::Spectrum fft;mb4::SpectrumFrame frame;std::array<float,mb4::Bins> spec{},sideSpec{},outputSpec{};mb4::MeterValues meters{};mb4::SpectralValues spectralGains{};
+  mb4::Spectrum fft;mb4::SpectrumFrame frame;std::array<float,mb4::Bins> spec{},sideSpec{},outputSpec{};mb4::MeterValues meters{};mb4::SpectralValues spectralGains{},internalCenters{};
   double rate=48000;unsigned seq=0,mask=0;bool valid=false,live=false,showSide=true,duplicate=false,showDucks=DuckPreference::load();std::filesystem::path duckPrefPath=DuckPreference::path();unsigned resetSeen=0;using Clock=std::chrono::steady_clock;Clock::time_point last=Clock::now(),lastSpectrum=last;
   mb4::PeakProfile profile,longProfile;std::unique_ptr<mb4::LongSpectrum> longFFT;mb4::Guess guess;unsigned token=0;bool hasGuess=false,appliedGuess=false,editedDuringLearn=false,secondPass=false,internal=false,manualPending=false;std::array<double,NumParams> before{};std::array<double,3> proposed{};mb4::FocusPlan focusPlan{};int learnedCount=4;std::string learnStatus="Waiting for audio"; IControl* strengthControl=nullptr;IControl* graphControl=nullptr;bool strengthVisible=false,attached=false;
   // Per-instance safety: the global Auto Apply preference is not permission to
@@ -88,7 +88,7 @@ struct Display {
       if(p.autoApplyLearn&&!settingsProtected&&!editedDuringLearn&&(internal||mask)&&compressionUnchanged(before,current))apply(p);else learnStatus=editedDuringLearn?"Manual compression edits kept - guess ready": "Guess ready - Settings > Apply recommendation";
     }else{char t[96];std::snprintf(t,sizeof(t),"Learning %s: %d%%",secondPass?"crossovers / focus":internal?"main audio dynamics":"sidechain peaks",p.learner.percent());learnStatus=t;}}
   void poll(MB4Dynamics& p){auto& t=p.telemetry;auto now=Clock::now();auto s=t.meters(meters);if(s!=seq){seq=s;last=now;live=true;}if(now-last>std::chrono::milliseconds(500)){meters.fill(0);live=false;}
-    duplicate=t.duplicateSide();spectralGains=t.spectralGains();
+    duplicate=t.duplicateSide();spectralGains=t.spectralGains();internalCenters=t.internalCenters();
     if(!t.transportRunning()){live=false;valid=false;mask=0;meters.fill(0);spec.fill(-120);sideSpec.fill(-120);outputSpec.fill(-120);for(int n=0;n<4&&t.popNext(frame);++n){}return;}
     mask=live?t.sideChannels():0;
     const unsigned route=t.routeVersion(), epoch=t.resetVersion();if(epoch!=resetSeen){resetSeen=epoch;valid=false;spec.fill(-120);sideSpec.fill(-120);outputSpec.fill(-120);if(longFFT)longFFT->clear();if(token){const bool edited=editedDuringLearn||!compressionUnchanged(before,params(p));sourceChanged(p);if(edited){manualPending=false;p.learnAttempted=true;learnStatus="Manual edits retained after audio reset";}}}
@@ -147,7 +147,7 @@ public:
       a=b;}
     for(int db:{-120,-90,-60,-30,0}){line(g,tubGrid,mRECT.L,py(db),mRECT.R,py(db));char t[16];std::snprintf(t,sizeof(t),"%d dB",db);if(py(db)>mRECT.T+56)label(g,IRECT(mRECT.R-49,py(db)-13,mRECT.R-3,py(db)+2),t,10,muted);if(d.mask&&d.showSide&&sy(db)>mRECT.T+56)label(g,IRECT(mRECT.L+3,sy(db)-6,mRECT.L+46,sy(db)+8),t,10,scColor);}
     for(int hz:{20,50,100,200,500,1000,2000,5000,10000,20000}){float x=px(hz);if(hz==100||hz==1000||hz==10000)line(g,tubGrid,x,mRECT.T+18,x,mRECT.B-24);}
-    auto response=[&](double f){const int b=mb4::bandAt(f,cross,count);double v=target[b];if(d.live&&mb4::spectralActive(bands[b])){double local=0.;for(int i=0;i<mb4::spectralCells;++i){const double hz=mb4::spectralHz(i);if(mb4::bandAt(hz,cross,count)==b)local+=mb4::spectralResponse(f,hz,d.spectralGains[i],d.rate);}const auto& q=bands[b];if(!q.bypass)v+=mb4::db(1.+q.mix*plug.GetParam(MasterMix)->Value()/100.*(mb4::amp(local)-1.));}if(d.live)for(int j=0;j<count;++j)if(bands[j].focus)v+=mb4::shapedFocusResponse(f,center(j),bands[j].focusQ,bands[j].focusWidth,-d.meters[14+j],d.rate,bands[j].focusFlat);return v;};
+    auto response=[&](double f){const int b=mb4::bandAt(f,cross,count);double v=target[b];if(d.live&&mb4::spectralActive(bands[b])){double local=0.;for(int i=0;i<mb4::spectralCells;++i){const double hz=mb4::spectralHz(i);if(mb4::bandAt(hz,cross,count)==b)local+=mb4::spectralResponse(f,bands[b].source==mb4::InternalBand&&d.internalCenters[i]>0?d.internalCenters[i]:hz,d.spectralGains[i],d.rate,bands[b].source==mb4::InternalBand);}const auto& q=bands[b];if(!q.bypass)v+=mb4::db(1.+q.mix*plug.GetParam(MasterMix)->Value()/100.*(mb4::amp(local)-1.));}if(d.live)for(int j=0;j<count;++j)if(bands[j].focus)v+=mb4::shapedFocusResponse(f,center(j),bands[j].focusQ,bands[j].focusWidth,-d.meters[14+j],d.rate,bands[j].focusFlat);return v;};
     auto now=Display::Clock::now();float dt=std::chrono::duration<float>(now-lastDuck).count();lastDuck=now;
     bubbles.advance(d.valid&&d.live,dt);
     // Measured input and output traces remain exact; foam is decorative.
@@ -365,7 +365,7 @@ class Wordmark final:public IControl {IBitmap art;bool displayFont;
 public:Wordmark(const IRECT& r,const IBitmap& a,bool font):IControl(r),art(a),displayFont(font){SetIgnoreMouse(true);}void Draw(IGraphics& g)override{
     g.FillRoundRect(panel,mRECT,8);if(art.IsValid())g.DrawFittedBitmap(art,IRECT(mRECT.L+4,mRECT.T+3,mRECT.L+39,mRECT.B-3));
     g.DrawText(IText(19,ink,displayFont?"DuckDisplay":"Roboto-Regular"),"Rubber Duck",IRECT(mRECT.L+40,mRECT.T,mRECT.R-1,mRECT.T+24));
-    label(g,IRECT(mRECT.L+40,mRECT.T+22,mRECT.R-1,mRECT.B),"COMPRESSOR  /  R028",10,muted);
+    label(g,IRECT(mRECT.L+40,mRECT.T+22,mRECT.R-1,mRECT.B),"COMPRESSOR  /  R029",10,muted);
   }};
 inline void layout(MB4Dynamics& p,IGraphics* g){
   g->AttachPanelBackground(bg);g->LoadFont("Roboto-Regular",ROBOTO_FN);

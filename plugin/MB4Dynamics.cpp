@@ -101,6 +101,6 @@ void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
     mb4::Quad gr{}, detector{},focus{},focusDetector{};for(int j=0;j<4;++j){gr[j]=engine.effectiveReduction(j);detector[j]=engine.detectorAmplitude(j);focus[j]=engine.focusReduction(j);focusDetector[j]=engine.focusDetector(j);}
     telemetry.push(x[0],x[1],y[0],y[1],gr,x[2],x[3],mask,detector,focus,focusDetector);
   }
-  if(playing)telemetry.publishSpectral(engine.spectralGains());
+  if(playing){telemetry.publishSpectral(engine.spectralGains());telemetry.publishInternalCenters(engine.internalCenters());}
 }
 #endif
