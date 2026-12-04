@@ -142,13 +142,13 @@ class EngineCore {
   double sr=48000,smooth=0,rmsPole=0,output=0,masterMix=1; int countdown=0;
   Settings p{}; std::array<double,3> current{}; std::array<LR,3> filters{};
   std::array<Tree,2> main{},side{}; std::array<BandState,4> state{};
-  std::array<FocusState,4> focus{}; SpectralBank spectral;
+  std::array<FocusState,4> focus{}; SpectralBank spectral; InternalPeakBank internalPeaks;
   bool initialized=false, sideWasConnected=false;
   std::array<double,5> listen{1,0,0,0,0};
   Quad effective{}, detector{};
   void updateFilters(){for(int i=0;i<3;++i)filters[i].set(current[i],sr);}
 public:
-  void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); rmsPole=pole(10,sr); main={};side={};state={};focus={};spectral.reset(sr); initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
+  void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); rmsPole=pole(10,sr); main={};side={};state={};focus={};spectral.reset(sr);internalPeaks.reset(sr); initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
   void set(Settings v){
     // Disjoint ranges in the wrapper; still enforce ordering and Nyquist here.
     v.cross[2]=std::clamp(v.cross[2],60.,sr*.45);
@@ -224,7 +224,9 @@ public:
     }
     if(analysis)for(int i=0;i<4;++i)analysis->focusPeak[i]=i<p.count?focus[i].detector:0.;
     for(int i=p.count;i<4;++i){effective[i]=detector[i]=0;if(focus[i].initialized)focus[i]={};}
-    const bool spectralRunning=spectral.tick(spectralWet,p,current,state,sl,srIn,sc,masterMix,effective);
+    const bool externalRunning=spectral.tick(spectralWet,p,current,state,sl,srIn,sc,masterMix,effective);
+    const bool internalRunning=internalPeaks.tick(spectralWet,p,current,state,l,r,true,masterMix,effective);
+    const bool spectralRunning=externalRunning||internalRunning;
     // Add only the spectral delta from the wet branch. This preserves the
     // original scalar-compression path bit-for-bit with spectral mode off.
     if(spectralRunning)for(int i=0;i<p.count;++i){const auto& s=state[i];const double g=amp(s.reduction+s.makeup),blend=s.blend*s.solo;
@@ -241,7 +243,7 @@ public:
     output=p.output+smooth*(output-p.output); const double g=amp(output);
     return {((dry[0]+masterMix*(wetOut[0]-dry[0]))*listen[0]+audition[0])*g,((dry[1]+masterMix*(wetOut[1]-dry[1]))*listen[0]+audition[1])*g};
   }
-  SpectralValues spectralGains()const{return spectral.gains();}
+  SpectralValues spectralGains()const{auto g=spectral.gains(),i=internalPeaks.gains();for(int k=0;k<spectralCells;++k)g[k]+=i[k];return g;}
   double focusReduction(int band)const{return focus[band].effective;}
   double focusDetector(int band)const{return focus[band].detector;}
   double detectorAmplitude(int band)const{return detector[band];}

@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <random>
 #include <iomanip>
+#include <memory>
 using namespace mb4;
 void check(bool ok,const char* what){if(!ok)throw std::runtime_error(what);}
 void near(double a,double b,double tol,const char* what){if(std::abs(a-b)>tol||!std::isfinite(a)){std::cerr<<what<<": "<<a<<" expected "<<b<<"\n";throw std::runtime_error(what);}}
@@ -30,7 +31,8 @@ int main(){try{
     Settings wet; for(int j=0;j<4;++j){auto& v=wet.band[j];v.source=ExternalFull;v.ratio=2+j;v.threshold=-30+j*3;v.knee=3;v.makeup=2+j;v.mix=.3+j*.2;}
     Settings zero=wet;zero.masterMix=0;Settings clean=wet;for(auto& v:clean.band){v.ratio=1;v.makeup=0;}
     Settings half=wet;half.masterMix=.5;Settings trimmed=half;trimmed.output=-6;
-    Engine w,z,c,h,t;for(auto* q:{&w,&z,&c,&h,&t})q->reset(rate);
+    auto ww=std::make_unique<Engine>(),zz=std::make_unique<Engine>(),cc=std::make_unique<Engine>(),hh=std::make_unique<Engine>(),tt=std::make_unique<Engine>();
+    auto& w=*ww;auto& z=*zz;auto& c=*cc;auto& h=*hh;auto& t=*tt;for(auto* q:{&w,&z,&c,&h,&t})q->reset(rate);
     w.set(wet);z.set(zero);c.set(clean);h.set(half);t.set(trimmed);
     for(int i=0;i<int(rate*.15);++i){double l=.25*std::sin(2*pi*120*i/rate)+.2*std::sin(2*pi*3000*i/rate),r=.21*std::sin(2*pi*800*i/rate);double sc=.8*std::sin(2*pi*70*i/rate);
       auto a=w.tick(l,r,sc,sc,true),b=z.tick(l,r,sc,sc,true),d=c.tick(l,r,sc,sc,true),m=h.tick(l,r,sc,sc,true),g=t.tick(l,r,sc,sc,true);

@@ -21,7 +21,7 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
     number(Attack,"Attack",10,.1,200,.1,"ms");number(Release,"Release",100,5,1000,1,"ms");
     number(Knee,"Knee",6,0,24,.1,"dB");number(Makeup,"Makeup",0,-24,24,.1,"dB");
     number(Range,"Range",24,0,mb4::maxRange,.1,"dB");number(Mix,"Mix",100,0,100,1,"%");
-    auto a=name("Detector");GetParam(idx(b,Detector))->InitEnum(a.c_str(),0,{"Internal band","Internal full range","External band","External full range"});
+    auto a=name("Detector");GetParam(idx(b,Detector))->InitEnum(a.c_str(),0,{"Internal peaks","Internal full range","External band","External full range"});
     auto m=name("Mode");GetParam(idx(b,Mode))->InitEnum(m.c_str(),0,{"Peak","RMS"});
     auto by=name("Bypass");GetParam(idx(b,Bypass))->InitBool(by.c_str(),false);
     auto so=name("Solo");GetParam(idx(b,Solo))->InitBool(so.c_str(),false);
@@ -73,7 +73,7 @@ void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
   mb4::Settings p;for(int i=0;i<3;++i)p.cross[i]=GetParam(i)->Value();p.output=GetParam(Output)->Value();p.masterMix=GetParam(MasterMix)->Value()/100.;
   for(int b=0;b<4;++b){auto v=[&](int f){return GetParam(idx(b,f))->Value();};auto& a=p.band[b];
     a.threshold=v(Threshold);a.ratio=v(Ratio);a.attack=v(Attack);a.release=v(Release);a.knee=v(Knee);a.makeup=v(Makeup);a.range=v(Range);a.mix=v(Mix)/100.;a.source=int(v(Detector));a.rms=v(Mode)!=0;a.bypass=v(Bypass)!=0;a.solo=v(Solo)!=0;
-    a.spectral=GetParam(spectralIdx(b))->Value()!=0;a.focus=GetParam(focusIdx(b,FocusEnable))->Value()!=0;a.focusHz=GetParam(focusIdx(b,FocusHz))->Value();a.focusQ=GetParam(focusIdx(b,FocusQ))->Value();a.focusDepth=GetParam(focusIdx(b,FocusDepth))->Value();a.focusWidth=GetParam(widthIdx(b))->Value();a.focusFlat=GetParam(shapeIdx(b))->Value()!=0;a.focusThreshold=GetParam(focusThresholdIdx(b))->Value();a.focusRatio=GetParam(focusRatioIdx(b))->Value();
+    a.spectral=a.source==mb4::InternalBand||(a.source>=mb4::ExternalBand&&GetParam(spectralIdx(b))->Value()!=0);a.focus=GetParam(focusIdx(b,FocusEnable))->Value()!=0;a.focusHz=GetParam(focusIdx(b,FocusHz))->Value();a.focusQ=GetParam(focusIdx(b,FocusQ))->Value();a.focusDepth=GetParam(focusIdx(b,FocusDepth))->Value();a.focusWidth=GetParam(widthIdx(b))->Value();a.focusFlat=GetParam(shapeIdx(b))->Value()!=0;a.focusThreshold=GetParam(focusThresholdIdx(b))->Value();a.focusRatio=GetParam(focusRatioIdx(b))->Value();
   }
   p.count=int(GetParam(BandCount)->Value());
   p.audition=audition.load(std::memory_order_relaxed);

@@ -50,11 +50,11 @@ int main(){try{using namespace mb4ui;auto p=std::make_unique<MB4Dynamics>();IGra
   auto autoDisplay=std::make_unique<Display>();auto& autoUI=*autoDisplay; p->autoApplyLearn=true; autoUI.rearm(*p);p->learnAttempted=true; autoUI.live=true;autoUI.mask=3;autoUI.meters[0]=autoUI.meters[8]=.1f;autoUI.updateLearn(*p);check(!autoUI.token,"no continuous learning");autoUI.hasGuess=true;autoUI.sourceChanged(*p);check(!autoUI.hasGuess&&!p->learnAttempted,"source invalidates prior guess");autoUI.updateLearn(*p);check(autoUI.token&&p->learnAttempted,"new source starts learn automatically");autoUI.cancel(*p);autoUI.updateLearn(*p);check(!autoUI.token,"cancel does not immediately restart");
   {auto q=std::make_unique<MB4Dynamics>();SpectralToggle a(IRECT(0,0,88,20),*q,0),b(IRECT(0,0,88,20),*q,1);
     check(q->GetParam(spectralIdx(0))->Value()==1,"fresh band spectral preference on");
-    a.OnMouseDown(1,1,{});check(q->GetParam(spectralIdx(0))->Value()==1,"internal mode cannot engage spectral");
+    a.OnMouseDown(1,1,{});check(q->GetParam(spectralIdx(0))->Value()==1,"internal peak mode does not change external toggle");
     q->GetParam(idx(0,Detector))->value=mb4::ExternalBand;a.OnMouseDown(1,1,{});
     check(!bandOf(*q,0).spectral&&bandOf(*q,1).spectral,"per-band toggle leaves neighbor unchanged");
     a.OnMouseDown(1,1,{});check(mb4::spectralActive(bandOf(*q,0)),"external spectral toggle");
-    q->GetParam(idx(0,Detector))->value=mb4::InternalBand;check(!mb4::spectralActive(bandOf(*q,0)),"internal remains conventional");
+    q->GetParam(idx(0,Detector))->value=mb4::InternalBand;check(mb4::spectralActive(bandOf(*q,0)),"internal peak mode active");q->GetParam(spectralIdx(0))->value=0;check(mb4::spectralActive(bandOf(*q,0)),"internal peaks independent of external toggle");q->GetParam(idx(0,Detector))->value=mb4::InternalFull;check(!mb4::spectralActive(bandOf(*q,0)),"internal full remains conventional");
     check(q->begin==q->end,"spectral switch notifies host");}
   // R026: a host copying parameters need not copy any volatile learner state.
   {auto source=std::make_unique<MB4Dynamics>();source->GetParam(X1)->value=95;source->GetParam(idx(0,Ratio))->value=7;source->GetParam(focusIdx(0,FocusEnable))->value=1;source->GetParam(focusThresholdIdx(0))->value=-64;source->GetParam(widthIdx(0))->value=.7;

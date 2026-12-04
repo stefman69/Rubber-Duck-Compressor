@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(RubberDuck VERSION 0.1.27 LANGUAGES C CXX)
+project(RubberDuck VERSION 0.1.28 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(MB4_PLUGIN "Build iPlug2 VST3" OFF)
@@ -66,3 +66,6 @@ add_test(NAME mb4_r025 COMMAND mb4_r025_tests)
 
 add_executable(mb4_r027_tests Tests/r027.cpp)
 add_test(NAME mb4_r027 COMMAND mb4_r027_tests)
+
+add_executable(mb4_r028_tests Tests/r028.cpp)
+add_test(NAME mb4_r028 COMMAND mb4_r028_tests)
