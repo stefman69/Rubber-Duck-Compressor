@@ -18,6 +18,7 @@ inline double spectralResponse(double f,double center,double cut,double rate,boo
 struct SpectralCell {
   double hz=0, center=0, sine=0,cosine=0, alpha=0, peak=0,power=0,level=0, reduction=0, applied=0, peakDecay=0;
   Coeff detectorCoeff{},eq{};
+  double recoveryHistory=0.,audioGain=1.,targetGain=1.;
   std::array<std::array<Biquad,2>,2> detector{};
   std::array<Biquad,2> audio{};
   int owner=0;bool detect=false;
@@ -25,7 +26,7 @@ struct SpectralCell {
     hz=center=f;const double w=2.*pi*f/sr;sine=std::sin(w);cosine=std::cos(w);
     const double a=sine/(2.*(internal?14.:5.5)),n=1./(1.+a);
     detectorCoeff={a*n,0.,-a*n,-2.*cosine*n,(1.-a)*n};
-    alpha=sine/(2.*(internal?internalPeakQ:6.5));peakDecay=pole(std::clamp(1000./f,5.,60.),sr);
+    alpha=sine/(2.*(internal?internalPeakQ:6.5));if(internal){const double n=1./(1.+alpha);eq={alpha*n,0.,-alpha*n,-2.*cosine*n,(1.-alpha)*n};}peakDecay=pole(std::clamp(1000./f,5.,60.),sr);
   }
   void updateEQ(double dbGain,bool internal=false,double nextCenter=0.,double sr=48000.){
     bool moved=false;
@@ -36,17 +37,47 @@ struct SpectralCell {
     if(internal){
       // Fixed pole bandwidth: deep cuts do not widen their shoulders.
       // The zeros move toward the unit circle as gain approaches zero.
-      applied=dbGain;const double g=amp(dbGain),n=1./(1.+alpha);
-      eq={(1.+alpha*g)*n,-2.*cosine*n,(1.-alpha*g)*n,-2.*cosine*n,(1.-alpha)*n};return;
+      applied=dbGain;targetGain=amp(dbGain);const double n=1./(1.+alpha);
+      // Keep filter state independent of the changing gain. The transfer
+      // function is identical to the fixed-pole notch at steady gain.
+      eq={alpha*n,0.,-alpha*n,-2.*cosine*n,(1.-alpha)*n};return;
     }
     applied=dbGain;const double a=std::pow(10.,dbGain/40.),n=1./(1.+alpha/a);
     eq={(1.+alpha*a)*n,-2.*cosine*n,(1.-alpha*a)*n,-2.*cosine*n,(1.-alpha/a)*n};
   }
 };
+// Shared local-maximum interpolation: the production detector and learning
+// probe must use the same amplitude correction and boundary convention.
+struct LocalPeak { double offset=0., amplitude=0.; };
+inline LocalPeak internalLocalPeak(double level,double left,double right,bool interior){
+  if(level<=1e-10||level<left||level<=right)return {};
+  const double a=level/std::max(left,1e-12),z=level/std::max(right,1e-12),den=a-2.+z;
+  const double offset=interior&&den>.0001?std::clamp(.5*(a-z)/den,-.499,.499):0.;
+  return {offset,level/std::max(.5,1.-.25*(a-z)*offset)};
+}
+// Detector-only replica, used exclusively in the separate learning engine.
+// Same coefficients, peak hold, hop and local-maximum interpolation. No EQ,
+// gain calculation, allocation or locking. Only peak mode (auto selects Peak).
+class InternalDetectorProbe {
+  // Only the detector's hot state: no EQ, audio filter, recovery or gain data.
+  struct Cell { Coeff coeff{}; std::array<std::array<Biquad,2>,2> detector{}; double hz=0.,peak=0.,decay=0.; int owner=0; };
+  std::array<Cell,spectralCells> cells{};
+  int valid=0,hop=48,phase=0,count=0;
+  std::array<double,3> cross{}; Quad held{};
+public:
+  void reset(double sr){valid=phase=count=0;held={};hop=std::max(16,int(sr*.001));for(int i=0;i<spectralCells;++i){const double f=spectralHz(i);if(f>=sr*.45)break;SpectralCell reference;reference.configure(f,sr,true);auto& c=cells[i];c={};c.hz=f;c.coeff=reference.detectorCoeff;c.decay=reference.peakDecay;++valid;}}
+  Quad tick(double l,double r,const std::array<double,3>& x,int n){
+    if(count!=n||cross!=x){count=n;cross=x;phase=0;held={};for(int i=0;i<valid;++i){auto& c=cells[i];c.owner=bandAt(c.hz,x,n);c.detector={};c.peak=0.;}}
+    for(int i=0;i<valid;++i){auto& c=cells[i];double v[2]={l,r};for(int ch=0;ch<2;++ch)for(auto& f:c.detector[ch])v[ch]=f.tick(v[ch],c.coeff);c.peak=std::max(c.peak*c.decay,std::max(std::abs(v[0]),std::abs(v[1])));}
+    if(++phase>=hop){phase=0;held={};const double fullWeight=amp(-2.);for(int i=0;i<valid;++i){const auto& c=cells[i];const auto p=internalLocalPeak(c.peak,i?cells[i-1].peak:0.,i+1<valid?cells[i+1].peak:0.,i&&i+1<valid);if(p.amplitude==0.)continue;double strongest=c.peak;for(int j=std::max(0,i-6);j<=std::min(valid-1,i+6);++j)strongest=std::max(strongest,cells[j].peak);
+      if(c.peak>=strongest*fullWeight)held[c.owner]=std::max(held[c.owner],p.amplitude);}}
+    return held;
+  }
+};
 template<bool Internal> class SpectralBankImpl {
   static constexpr int cellCount=Internal?spectralCells:(spectralCells+3)/4;
   std::array<SpectralCell,cellCount> cells{};
-  double rate=48000, powerPole=0;int phase=0,valid=0;bool running=false;
+  double rate=48000, powerPole=0,gainSmooth=0;int phase=0,valid=0;bool running=false;
   std::array<double,3> lastCross{};int lastCount=0;std::array<bool,4> active{};
   int hop=16;
   // Bound the cascade at every frequency using the monotonic skirts of
@@ -72,7 +103,10 @@ template<bool Internal> class SpectralBankImpl {
   }
   static double smoothstep(double v){v=std::clamp(v,0.,1.);return v*v*(3.-2.*v);}
 public:
-  void reset(double sr){rate=sr;hop=Internal?std::max(16,int(sr*.001)):16;phase=0;running=false;valid=0;lastCount=0;active={};powerPole=pole(10.,sr);cells={};for(int i=0;i<cellCount;++i){const double f=spectralHz(i*(Internal?1:4));if(f>=sr*.45)break;cells[i].configure(f,sr,Internal);++valid;}}
+  void reset(double sr){rate=sr;hop=Internal?std::max(16,int(sr*.001)):16;phase=0;running=false;valid=0;lastCount=0;active={};powerPole=pole(10.,sr);gainSmooth=pole(1.,sr);for(auto& cell:cells)cell={};for(int i=0;i<cellCount;++i){const double f=spectralHz(i*(Internal?1:4));if(f>=sr*.45)break;cells[i].configure(f,sr,Internal);++valid;}}
+  // A mode transition gets its own new gain path. Keep valid detector
+  // history for neighbouring bands, but never carry obsolete cuts into it.
+  void clearBandReduction(int band){for(int i=0;i<valid;++i){auto& c=cells[i];if(c.owner!=band)continue;c.audio={};c.reduction=c.applied=c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;if constexpr(!Internal)c.eq={};}}
   void clearSide(){for(int i=0;i<valid;++i){auto& c=cells[i];c.detector={};c.peak=c.power=c.level=0.;}}
   // Process each owning band before wet/dry mixing. The dry path stays exact.
   // Each cell uses its owner's ordinary threshold, ratio, knee and time constants.
@@ -88,7 +122,7 @@ public:
     if(!phase&&(lastCount!=p.count||lastCross!=cross)){
       lastCount=p.count;lastCross=cross;
       for(int i=0;i<valid;++i){auto& c=cells[i];const int owner=bandAt(c.hz,cross,p.count);
-        if(owner!=c.owner){c.audio={};c.reduction=c.applied=0.;c.eq={};c.owner=owner;}}
+        if(owner!=c.owner){c.audio={};c.reduction=c.applied=c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;c.eq={};c.owner=owner;}}
     }
     if constexpr(Internal)if(!phase){for(int i=0;i<valid;++i){auto& c=cells[i];
       const bool needed=active[c.owner]||active[cells[std::max(0,i-6)].owner]||active[cells[std::min(valid-1,i+6)].owner];
@@ -118,39 +152,53 @@ public:
             // Only local maxima get a cut; neighbouring detector bins are
             // evidence of the same peak, not extra compression targets.
             const double left=i?cells[i-1].level:0.,right=i+1<valid?cells[i+1].level:0.;
-            if(c.level<left||c.level<=right)target=0.;
+            const auto local=internalLocalPeak(c.level,left,right,i&&i+1<valid);
+            if(local.amplitude==0.)target=0.;
             else {
               // Quadratic fit of reciprocal detector amplitude in log-frequency gives a centre
               // between fixed detector bins without another FFT or buffer.
-              const double a=c.level/std::max(left,1e-12),z=c.level/std::max(right,1e-12),den=a-2.+z;
-              const double offset=i&&i+1<valid&&den>.0001?std::clamp(.5*(a-z)/den,-.499,.499):0.;
+              const double offset=local.offset;
               const double desired=std::min(rate*.449999,c.hz*std::exp2(offset*.0625));
               const double t=std::exp(-double(hop)/(rate*.012));
               centers[i]=c.reduction==0.?desired:desired+t*(c.center-desired);
-              const double level=db(c.level/std::max(.5,1.-.25*(a-z)*offset));
+              const double level=db(local.amplitude);
               target=curve(level,b.threshold,std::max(1.,b.ratio),b.knee,b.range)*weight;
             }
           }
         }
-        const double time=target<c.reduction?s.attack:s.release;
-        c.reduction=target+std::pow(time,hop)*(c.reduction-target);
+        if constexpr(Internal){
+          // Spend broadband reduction first; the local peak only adds the residual.
+          if(active[c.owner]){if(glueBudget(b)>0.)target=std::min(0.,target-s.reduction);c.reduction=s.peakRecovery.step(target,c.reduction,s.peakAttack,c.recoveryHistory);}
+          else {c.recoveryHistory=0.;c.reduction=target+std::pow(s.release,hop)*(c.reduction-target);}
+        }else {const double time=target<c.reduction?s.attack:s.release;c.reduction=target+std::pow(time,hop)*(c.reduction-target);}
         if(std::abs(c.reduction)<.0001)c.reduction=0.;
       }
       Quad scales{1.,1.,1.,1.};
-      if constexpr(Internal)for(int b=0;b<p.count;++b)scales[b]=capBand(b,std::max(0.,p.band[b].range),centers);
+      if constexpr(Internal)for(int b=0;b<p.count;++b)scales[b]=capBand(b,std::max(0.,p.band[b].range-std::max(glueBudget(p.band[b]),p.band[b].source==InternalBand&&p.band[b].spectral?-state[b].reduction:0.)),centers);
       for(int i=0;i<valid;++i){auto& c=cells[i];
         // Per-band wet/dry mix and solo/bypass are applied by EngineCore.
         c.updateEQ(c.reduction*scales[c.owner],Internal,centers[i],rate);tail|=std::abs(c.applied)>.0005;
       }
-      if(!enabled&&!tail){for(int i=0;i<valid;++i){auto& c=cells[i];c.audio={};c.detector={};c.reduction=c.applied=c.peak=c.power=c.level=0.;c.eq={};}running=false;return false;}
+      if(!enabled&&!tail){for(int i=0;i<valid;++i){auto& c=cells[i];c.audio={};c.detector={};c.reduction=c.applied=c.peak=c.power=c.level=0.;c.eq={};c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;}running=false;return false;}
     }
-    Quad deepest{};
-    for(int i=0;i<valid;++i){auto& c=cells[i];if(std::abs(c.applied)>.0005){for(int ch=0;ch<2;++ch)wet[c.owner][ch]=c.audio[ch].tick(wet[c.owner][ch],c.eq);deepest[c.owner]=std::min(deepest[c.owner],c.applied);}else c.audio={};}
-    for(int b=0;b<p.count;++b)if(deepest[b]<0.)effective[b]=std::min(effective[b],db(1.+master*state[b].blend*state[b].solo*(amp(deepest[b])-1.)));
+    Quad deepest{};Quad deepestGain{1.,1.,1.,1.};
+    for(int i=0;i<valid;++i){auto& c=cells[i];
+      if constexpr(Internal){
+        if(std::abs(c.applied)>.0005||std::abs(c.audioGain-1.)>1e-6){
+          c.audioGain=c.targetGain+gainSmooth*(c.audioGain-c.targetGain);
+          for(int ch=0;ch<2;++ch){auto& x=wet[c.owner][ch];x+=(c.audioGain-1.)*c.audio[ch].tick(x,c.eq);}
+          deepestGain[c.owner]=std::min(deepestGain[c.owner],c.audioGain);
+        }else {c.audio={};c.audioGain=1.;}
+      }else if(std::abs(c.applied)>.0005){for(int ch=0;ch<2;++ch)wet[c.owner][ch]=c.audio[ch].tick(wet[c.owner][ch],c.eq);deepest[c.owner]=std::min(deepest[c.owner],c.applied);}else c.audio={};
+    }
+    if constexpr(Internal)for(int b=0;b<p.count;++b)deepest[b]=db(deepestGain[b]);
+    for(int b=0;b<p.count;++b)if(deepest[b]<0.){
+      double combined=deepest[b];if constexpr(Internal)if(p.band[b].source==InternalBand&&p.band[b].spectral)combined+=state[b].reduction;
+      effective[b]=std::min(effective[b],db(1.+master*state[b].blend*state[b].solo*(amp(combined)-1.)));}
     return true;
   }
   SpectralValues centers()const{SpectralValues g{};for(int i=0;i<valid;++i)g[i*(Internal?1:4)]=float(cells[i].center);return g;}
-  SpectralValues gains()const{SpectralValues g{};for(int i=0;i<valid;++i)g[i*(Internal?1:4)]=float(cells[i].applied);return g;}
+  SpectralValues gains()const{SpectralValues g{};for(int i=0;i<valid;++i)g[i*(Internal?1:4)]=float(Internal?db(cells[i].audioGain):cells[i].applied);return g;}
 };
 using SpectralBank=SpectralBankImpl<false>;
 using InternalPeakBank=SpectralBankImpl<true>;
