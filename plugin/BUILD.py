@@ -1,9 +1,24 @@
 #!/usr/bin/env python3
 """Build a native VST3 using a dedicated dependency checkout (Python 3.8+)."""
-import argparse, os, platform, shutil, subprocess, sys, traceback, threading, time, hashlib
+import argparse, os, platform, shutil, subprocess, sys, traceback, threading, time, hashlib, re
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 LOG = None
+# Framework revision from successful R029 Windows native smoke receipt.
+DEFAULT_IPLUG2_REVISION = "1e2247f22cfd6091c371e974104644ef71a9e64f"
+# This SDK root has the same gitlinks as the successful R029 native build log.
+DEFAULT_VST3_SDK_REVISION = "3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96"
+SDK_SUBMODULES = {
+    'pluginterfaces':'4f547e8e102b47de4a8b8aaf343c73b700786372',
+    'base':'fcf9da0bd27a16f7f03773a3a39822f28f5c8477',
+    'public.sdk':'586dc5e6c8012c3e4b01c79389375cbe96bdb1da',
+    'cmake':'054c9143cbb8d47fc4694e473f2ee3b4d951a8f5',
+}
+ASSET_BLOB_HASHES = {
+    'duck.png':'3a4e40b6616cb08e81ea537f0cd7c1a25568dd0d',
+    'bath-tiles.png':'da680601d8d6c4314694bcd0f68b882f9aea04a3',
+    'soap-bubble.png':'c28a3a831c7961a2f72d9f29114ac67b9eecd304',
+}
 
 def note(message):
     print(message, flush=True)
@@ -28,18 +43,67 @@ def run(*args, cwd=None, timeout=None):
     if rc:
         raise subprocess.CalledProcessError(rc, command)
 
+def check_source():
+    """Verify authored inputs before generators, CMake or network access."""
+    # Source references in the root CMake manifest are deliberately strict.
+    # Generated UI headers and resources are built by the existing generators.
+    cmake=(ROOT/'CMakeLists.txt').read_text(encoding='utf-8')
+    generated={'UI/DuckAsset.h','UI/BathArt.h'}
+    required={p for p in re.findall(r'(?:Tests|Tools|DSP|UI)/[A-Za-z0-9_.\-/]+',cmake) if p not in generated}
+    required.update(('MB4Dynamics.cpp','MB4Dynamics.h','config.h','Tools/EMBED_DUCK.py','Tools/EMBED_BATH_ART.py','Tests/test_packaging.py','Tests/test_mouse_adapter.py','Assets/duck.png','Assets/bath-tiles.png','Assets/soap-bubble.png','Tools/PatchMouse.py','Tools/WindowsResources.py','Tools/Package.py','Tools/NativeResources.py'))
+    missing=sorted(p for p in required if not (ROOT/p).is_file())
+    if missing:
+        note('Missing authored source inputs:')
+        for p in missing: note('  '+p)
+        raise RuntimeError(f'{len(missing)} required source files missing. Restore the full repository; --review-only is not a native build.')
+    for name,expected in ASSET_BLOB_HASHES.items():
+        data=(ROOT/'Assets'/name).read_bytes()
+        actual=hashlib.sha1(f'blob {len(data)}\0'.encode()+data).hexdigest()
+        if actual!=expected: raise RuntimeError('Original artwork hash mismatch: '+name)
+    note(f'PASS authored-source inventory ({len(required)} files) and 3 original asset hashes; compile and native validation still required')
+
+def checked_git_head(root):
+    root=Path(root).resolve()
+    if not (root/'.git').exists(): raise RuntimeError('Not an independent Git checkout: '+str(root))
+    top=subprocess.check_output(['git','rev-parse','--show-toplevel'],cwd=root,text=True).strip()
+    if Path(top).resolve()!=root: raise RuntimeError('Git checkout root mismatch: '+str(root))
+    return subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
+
+def verify_sdk(root):
+    if checked_git_head(root)!=DEFAULT_VST3_SDK_REVISION: raise RuntimeError('Unexpected VST3 SDK revision')
+    found=[]
+    for name,expected in SDK_SUBMODULES.items():
+        actual=checked_git_head(root/name)
+        if actual!=expected: raise RuntimeError('SDK submodule revision mismatch: '+name)
+        found.append(name+' '+actual)
+    if not (root/'pluginterfaces'/'vst'/'ivstaudioprocessor.h').is_file():
+        raise RuntimeError('VST3 SDK headers missing')
+    return '; '.join(found)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--revision', help='Optional iPlug2 git tag or commit for a new checkout')
+    parser.add_argument('--revision', help='Override the known-good iPlug2 commit (existing checkout must match)')
+    parser.add_argument('--check-source', action='store_true', help='Check full authored-source inventory without compiling or downloading')
+    parser.add_argument('--review-only', action='store_true', help='Compile recent DSP suites from cumulative update; not a release build')
     parser.add_argument('--dsp-only', action='store_true', help='Run standalone C++ DSP tests without downloading anything')
     parser.add_argument('--no-install', action='store_true', help='Build and validate without installing')
     parser.add_argument('--generator', help='Override CMake generator')
     args=parser.parse_args()
+    if args.check_source:
+        check_source(); return
     if not shutil.which('cmake'): raise RuntimeError('Install CMake and a native C++ compiler first.')
     win=platform.system()=='Windows'
     gen=args.generator or ('Visual Studio 17 2022' if win else 'Ninja')
     flags=['-G',gen]
     if win and gen.startswith('Visual Studio'): flags+=['-A','x64']
+    if args.review_only:
+        if args.dsp_only or args.revision: parser.error('--review-only cannot be combined with --dsp-only or --revision')
+        tests=ROOT/'build-review'
+        run('cmake','-S',ROOT/'Tests'/'Review','-B',tests,*flags,'-DCMAKE_BUILD_TYPE=Release')
+        run('cmake','--build',tests,'--config','Release','--parallel','2')
+        run('ctest','--test-dir',tests,'-C','Release','--output-on-failure')
+        note('PASS RECENT DSP REVIEW ONLY - not a native or full source build'); return
+    check_source()
     run(sys.executable,ROOT/'Tools'/'EMBED_DUCK.py')
     run(sys.executable,ROOT/'Tools'/'EMBED_BATH_ART.py')
     run(sys.executable,ROOT/'Tests'/'test_packaging.py')
@@ -47,7 +111,7 @@ def main():
     note('STAGE 1/5: Configure and compile standalone tests')
     tests=ROOT/'build-dsp'
     run('cmake','-S',ROOT,'-B',tests,*flags,'-DCMAKE_BUILD_TYPE=Release','-DMB4_PLUGIN=OFF')
-    run('cmake','--build',tests,'--config','Release','--target','mb4_tests','mb4_telemetry_tests','mb4_learn_tests','mb4_r006_tests','mb4_ui_contract_tests','mb4_focus_tests','mb4_r009_tests','mb4_auto_tests','mb4_r013_tests','mb4_brand_tests','mb4_r019_tests','mb4_flat_focus_tests','mb4_rounded_focus_tests','mb4_r021_tests','mb4_r022_tests','mb4_r023_tests','mb4_r025_tests','mb4_r027_tests','mb4_r028_tests','mb4_r029_tests')
+    run('cmake','--build',tests,'--config','Release')
     note('STAGE 2/5: Run every standalone test (verbose output)')
     run('ctest','--test-dir',tests,'-C','Release','--verbose','--output-on-failure')
     if args.dsp_only:
@@ -55,24 +119,38 @@ def main():
     note('STAGE 3/5: Prepare iPlug2 and VST3 SDK')
     framework=ROOT/'deps'/'iPlug2'
     note('Independent dependency directory: '+str(framework))
+    requested_revision=args.revision or DEFAULT_IPLUG2_REVISION
     if not framework.exists():
         framework.parent.mkdir(exist_ok=True)
-        run('git','clone','--progress','--recursive','https://github.com/iPlug2/iPlug2.git',framework)
-        if args.revision:
-            run('git','checkout',args.revision,cwd=framework)
-            run('git','submodule','update','--init','--recursive',cwd=framework)
-    elif args.revision:
-        raise RuntimeError('--revision applies only to a new dedicated checkout; existing checkout left unchanged.')
+        run('git','clone','--progress','--no-checkout','https://github.com/iPlug2/iPlug2.git',framework)
+        run('git','checkout','--detach',requested_revision,cwd=framework)
+        run('git','submodule','update','--init','--recursive',cwd=framework)
+    # Never silently change a previously built dependency checkout.
+    actual_commit=checked_git_head(framework)
+    expected_commit=subprocess.check_output(['git','rev-parse','--verify',requested_revision+'^{commit}'],cwd=framework,text=True).strip()
+    if actual_commit!=expected_commit:
+        raise RuntimeError('Dedicated iPlug2 checkout differs from requested revision: '+actual_commit+' != '+expected_commit)
+    note('iPlug2 commit: '+actual_commit)
     if not (framework/'iPlug2.cmake').is_file(): raise RuntimeError('Current CMake-enabled iPlug2 checkout required.')
     sdk=framework/'Dependencies'/'IPlug'/'VST3_SDK'
-    if not (sdk/'pluginterfaces'/'vst'/'ivstaudioprocessor.h').is_file():
-        bash=shutil.which('bash')
-        if win:
-            for base in (os.environ.get('ProgramFiles','C:/Program Files'),os.environ.get('ProgramFiles(x86)','C:/Program Files (x86)')):
-                candidate=Path(base)/'Git'/'bin'/'bash.exe'
-                if candidate.is_file(): bash=str(candidate);break
-        if not bash: raise RuntimeError('Install Git Bash (Windows) or bash to download the SDK.')
-        run(bash,'./download-vst3-sdk.sh',cwd=sdk.parent)
+    # The upstream downloader strips .git and follows master. Keep the
+    # independent SDK checkout intact and validate it against fixed gitlinks.
+    if not (sdk/'.git').exists():
+        if sdk.exists() and any(sdk.iterdir()):
+            raise RuntimeError('Unverified SDK directory exists; move it aside within this build folder and rerun: '+str(sdk))
+        sdk.mkdir(parents=True,exist_ok=True)
+        run('git','init',cwd=sdk)
+        run('git','remote','add','origin','https://github.com/steinbergmedia/vst3sdk.git',cwd=sdk)
+        run('git','fetch','--depth','1','origin',DEFAULT_VST3_SDK_REVISION,cwd=sdk)
+        run('git','checkout','--detach','FETCH_HEAD',cwd=sdk)
+    sdk_commit=checked_git_head(sdk)
+    if sdk_commit!=DEFAULT_VST3_SDK_REVISION:
+        raise RuntimeError('VST3 SDK revision mismatch: '+sdk_commit+' != '+DEFAULT_VST3_SDK_REVISION)
+    if not all((sdk/name/'.git').exists() for name in SDK_SUBMODULES):
+        run('git','submodule','update','--init','--depth','1','--',*SDK_SUBMODULES,cwd=sdk)
+    sdk_submodules=verify_sdk(sdk)
+    note('VST3 SDK commit: '+sdk_commit)
+    note('VST3 SDK submodules: '+sdk_submodules)
     if win: run(sys.executable,ROOT/'Tools'/'PatchMouse.py',framework)
     example=framework/'Examples'/'IPlugSideChain'/'resources'
     if not (example/'fonts'/'Roboto-Regular.ttf').is_file(): raise RuntimeError('iPlug2 sidechain example resources missing.')
@@ -138,7 +216,7 @@ def main():
         note('CI native editor: Mesa llvmpipe beside smoke host only')
     run(checks[0],binary,timeout=60)
     commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=framework,text=True).strip()
-    (build/'RUBBER_DUCK_BUILD_RECEIPT.txt').write_text('iPlug2 commit: '+commit+'\nPlatform: '+platform.platform()+'\nBundle: '+str(output)+'\nSHA256: '+hashlib.sha256(binary.read_bytes()).hexdigest()+'\nNative smoke: PASS\n',encoding='utf-8')
+    (build/'RUBBER_DUCK_BUILD_RECEIPT.txt').write_text('iPlug2 commit: '+commit+'\nVST3 SDK commit: '+sdk_commit+'\nVST3 SDK submodules: '+sdk_submodules+'\nPlatform: '+platform.platform()+'\nBundle: '+str(output)+'\nSHA256: '+hashlib.sha256(binary.read_bytes()).hexdigest()+'\nNative smoke: PASS\n',encoding='utf-8')
     note('VST3 BUNDLE: '+str(output))
     if not args.no_install:
         installed,backups=install_bundle(output,Path(os.environ['LOCALAPPDATA'])/'Programs'/'Common'/'VST3',ROOT/'previous-plugins')
@@ -149,7 +227,7 @@ def main():
     note('PASS RUBBER DUCK VST3 BUILD AND NATIVE LOAD')
 if __name__=='__main__':
     with (ROOT/'BUILD_LOG.txt').open('w', encoding='utf-8') as LOG:
-        note('Rubber Duck R029 build / '+platform.platform())
+        note('Rubber Duck R047 build / '+platform.platform())
         try: main()
         except Exception as exc:
             note(traceback.format_exc());note('BUILD STOP: '+str(exc)); note('Build log: '+str(ROOT/'BUILD_LOG.txt'));sys.exit(1)

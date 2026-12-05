@@ -1,5 +1,6 @@
 #include "MB4Dynamics.h"
 #include "DSP/Channels.h"
+#include "DSP/StateMigration.h"
 #include "IPlug_include_in_plug_src.h"
 #if IPLUG_EDITOR
 #include "IControls.h"
@@ -14,6 +15,9 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
   GetParam(Output)->InitDouble("Output Gain",0,-24,24,.1,"dB");
   GetParam(MasterMix)->InitDouble("Master Mix",100,0,100,1,"%");
   GetParam(BandCount)->InitInt("Band count",4,1,4);
+  GetParam(AutoGlue)->InitBool("Learn glue",false);
+  GetParam(AutoRecovery)->InitBool("Learn volume recovery",false);
+  GetParam(AutoWarmth)->InitBool("Learn saturation",false);
   for(int b=0;b<4;++b){
     auto name=[b](const char* field){return std::string("B")+std::to_string(b+1)+" "+field;};
     auto number=[&](int f,const char* n,double def,double lo,double hi,double step,const char* unit){auto s=name(n);GetParam(idx(b,f))->InitDouble(s.c_str(),def,lo,hi,step,unit);};
@@ -33,7 +37,11 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
     auto fs=name("Focus shape");GetParam(shapeIdx(b))->InitEnum(fs.c_str(),0,{"Rounded","Flat bottom"});
     auto ft=name("Focus threshold");GetParam(focusThresholdIdx(b))->InitDouble(ft.c_str(),mb4::defaultFocusThreshold,mb4::minThreshold,0,.1,"dB");
     auto fr=name("Focus ratio");GetParam(focusRatioIdx(b))->InitDouble(fr.c_str(),mb4::defaultFocusRatio,1,20,.1,":1");
+    auto wide=name("Internal band-wide compression");GetParam(wideIdx(b))->InitBool(wide.c_str(),false);
     auto sp=name("Spectral sidechain");GetParam(spectralIdx(b))->InitBool(sp.c_str(),true);
+    auto gl=name("Internal glue limit");GetParam(glueIdx(b))->InitDouble(gl.c_str(),0.,0.,3.,.1,"dB");
+    auto wa=name("Internal warmth");GetParam(warmthIdx(b))->InitDouble(wa.c_str(),0.,0.,100.,1.,"%");
+    auto am=name("Auto makeup amount");GetParam(autoMakeupIdx(b))->InitDouble(am.c_str(),0.,0.,100.,1.,"%");
   }
 #if IPLUG_EDITOR
   analysisDisplay=std::make_shared<mb4ui::Display>();
@@ -43,19 +51,14 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
   };
 #endif
 }
-// R025 stored 86 doubles followed by the VST3 bypass word. Pad only the
-// known legacy parameter payload; return its original end so iPlug2 reads
+// R025 stored 86 doubles, R027-R031 stored 90, R032 stored 94, R033-R034 stored 98, R035 stored 102. VST3 adds a bypass word.
+// Pad only known legacy parameter payloads; return their original end so iPlug2 reads
 // the bypass word at the correct position. The native parameter IDs remain stable.
 int MB4Dynamics::UnserializeState(const IByteChunk& chunk,int startPos){
-  constexpr int oldBytes=SpectralStart*int(sizeof(double));
-  const int left=chunk.Size()-startPos;
-  if(startPos>=0&&(left==oldBytes||left==oldBytes+int(sizeof(int32_t)))){
-    IByteChunk padded;
-    for(int i=0;i<SpectralStart;++i){double v=0.;if(chunk.Get(&v,startPos+i*int(sizeof(double)))<0)return -1;padded.Put(&v);}
-    const double off=0.;for(int i=SpectralStart;i<NumParams;++i)padded.Put(&off);
-    return Plugin::UnserializeState(padded,0)>=0?startPos+oldBytes:-1;
-  }
-  return Plugin::UnserializeState(chunk,startPos);
+  static_assert(NumParams==mb4::stateParamCount,"update legacy state schema when appending parameters");
+  const int end=mb4::restoreParameterState(chunk,startPos,[this](const IByteChunk& c,int pos){return Plugin::UnserializeState(c,pos);});
+  if(end>=0){learner.cancel();restoredState.fetch_add(1,std::memory_order_release);}
+  return end;
 }
 #if IPLUG_EDITOR
 void MB4Dynamics::OnIdle(){
@@ -73,7 +76,7 @@ void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
   mb4::Settings p;for(int i=0;i<3;++i)p.cross[i]=GetParam(i)->Value();p.output=GetParam(Output)->Value();p.masterMix=GetParam(MasterMix)->Value()/100.;
   for(int b=0;b<4;++b){auto v=[&](int f){return GetParam(idx(b,f))->Value();};auto& a=p.band[b];
     a.threshold=v(Threshold);a.ratio=v(Ratio);a.attack=v(Attack);a.release=v(Release);a.knee=v(Knee);a.makeup=v(Makeup);a.range=v(Range);a.mix=v(Mix)/100.;a.source=int(v(Detector));a.rms=v(Mode)!=0;a.bypass=v(Bypass)!=0;a.solo=v(Solo)!=0;
-    a.spectral=a.source==mb4::InternalBand||(a.source>=mb4::ExternalBand&&GetParam(spectralIdx(b))->Value()!=0);a.focus=GetParam(focusIdx(b,FocusEnable))->Value()!=0;a.focusHz=GetParam(focusIdx(b,FocusHz))->Value();a.focusQ=GetParam(focusIdx(b,FocusQ))->Value();a.focusDepth=GetParam(focusIdx(b,FocusDepth))->Value();a.focusWidth=GetParam(widthIdx(b))->Value();a.focusFlat=GetParam(shapeIdx(b))->Value()!=0;a.focusThreshold=GetParam(focusThresholdIdx(b))->Value();a.focusRatio=GetParam(focusRatioIdx(b))->Value();
+    a.warmth=GetParam(warmthIdx(b))->Value()/100.;a.autoMakeup=GetParam(autoMakeupIdx(b))->Value()/100.;a.glue=GetParam(glueIdx(b))->Value();a.spectral=(a.source==mb4::InternalBand&&GetParam(wideIdx(b))->Value()==0.)||(a.source>=mb4::ExternalBand&&GetParam(spectralIdx(b))->Value()!=0);a.focus=GetParam(focusIdx(b,FocusEnable))->Value()!=0;a.focusHz=GetParam(focusIdx(b,FocusHz))->Value();a.focusQ=GetParam(focusIdx(b,FocusQ))->Value();a.focusDepth=GetParam(focusIdx(b,FocusDepth))->Value();a.focusWidth=GetParam(widthIdx(b))->Value();a.focusFlat=GetParam(shapeIdx(b))->Value()!=0;a.focusThreshold=GetParam(focusThresholdIdx(b))->Value();a.focusRatio=GetParam(focusRatioIdx(b))->Value();
   }
   p.count=int(GetParam(BandCount)->Value());
   p.audition=audition.load(std::memory_order_relaxed);
@@ -87,20 +90,24 @@ void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
   const unsigned mask=unsigned(layout.sideLeft)|(unsigned(layout.sideRight)<<1);
   const bool playing=GetTransportIsRunning()&&!GetRenderingOffline();
   telemetry.observeTransport(playing);telemetry.observeDuplicate(auxIdentity.isDuplicate()&&!allowMirror);
-  telemetry.observeRoute(mask);
+  telemetry.observeRoute(mask,unsigned(l)|(unsigned(r)<<1));
   const auto request=learner.requested();
   mb4::Settings learnSettings;learnSettings.cross=request.overrideCross?request.cross:p.cross;learnSettings.count=p.count;
   for(int b=0;b<p.count;++b)if(request.focus[b].hz>0){auto& f=learnSettings.band[b];f.focus=true;f.source=request.internal?mb4::InternalBand:mb4::ExternalBand;f.focusHz=request.focus[b].hz;f.focusQ=request.focus[b].q;}
+  const unsigned route=telemetry.routeVersion(), epoch=telemetry.resetVersion();
+  if(analysisToken!=request.token||analysisRoute!=route||analysisEpoch!=epoch||analysisCount!=learnSettings.count||analysisCross!=learnSettings.cross){
+    learner.resetAudio();analysisToken=0;analysisRoute=route;analysisEpoch=epoch;analysisCount=learnSettings.count;analysisCross=learnSettings.cross;
+  }
   const bool learning=playing&&learner.beginBlock(GetSampleRate(),learnSettings.cross,request.internal||layout.sideConnected(),request.token);
-  if(learning){if(analysisToken!=request.token){analysisEngine.reset(GetSampleRate());analysisToken=request.token;}analysisEngine.set(learnSettings);}
+  if(learning){if(analysisToken!=request.token){analysisEngine.reset(GetSampleRate());if(request.internal)learnProbe.reset(GetSampleRate());analysisToken=request.token;analysisRoute=route;analysisEpoch=epoch;analysisCount=learnSettings.count;analysisCross=learnSettings.cross;}analysisEngine.set(learnSettings);}
   mb4::AnalysisSample analysis;
   for(int i=0;i<frames;++i){const auto x=layout.read(in,i);
     auto y=layout.adapt(engine.tick(x[0],x[1],x[2],x[3],layout.sideConnected()));
-    if(learning){analysisEngine.tick(x[0],x[1],request.internal?x[0]:x[2],request.internal?x[1]:x[3],request.internal||layout.sideConnected(),&analysis);learner.push(analysis);}
+    if(learning&&learner.capturing()){analysisEngine.tick(x[0],x[1],request.internal?x[0]:x[2],request.internal?x[1]:x[3],request.internal||layout.sideConnected(),&analysis);if(request.internal){analysis.narrowMeasured=true;analysis.narrowPeak=learnProbe.tick(x[0],x[1],learnSettings.cross,learnSettings.count);}learner.push(analysis);}
     if(ol)out[0][i]=sample(y[0]);if(orr)out[1][i]=sample(y[1]);
-    mb4::Quad gr{}, detector{},focus{},focusDetector{};for(int j=0;j<4;++j){gr[j]=engine.effectiveReduction(j);detector[j]=engine.detectorAmplitude(j);focus[j]=engine.focusReduction(j);focusDetector[j]=engine.focusDetector(j);}
-    telemetry.push(x[0],x[1],y[0],y[1],gr,x[2],x[3],mask,detector,focus,focusDetector);
+    if(playing){mb4::Quad gr{}, detector{},focus{},focusDetector{};for(int j=0;j<4;++j){gr[j]=engine.effectiveReduction(j);detector[j]=engine.detectorAmplitude(j);focus[j]=engine.focusReduction(j);focusDetector[j]=engine.focusDetector(j);}
+    telemetry.push(x[0],x[1],y[0],y[1],gr,x[2],x[3],mask,detector,focus,focusDetector);}
   }
-  if(playing){telemetry.publishSpectral(engine.spectralGains());telemetry.publishInternalCenters(engine.internalCenters());}
+  if(playing){telemetry.publishMakeup(engine.makeupGains());telemetry.publishGlue(engine.glueGains());telemetry.publishSpectral(engine.spectralGains());telemetry.publishInternalCenters(engine.internalCenters());}
 }
 #endif

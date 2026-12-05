@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(RubberDuck VERSION 0.1.29 LANGUAGES C CXX)
+project(RubberDuck VERSION 0.1.47 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(MB4_PLUGIN "Build iPlug2 VST3" OFF)
@@ -72,3 +72,69 @@ add_test(NAME mb4_r028 COMMAND mb4_r028_tests)
 
 add_executable(mb4_r029_tests Tests/r029.cpp)
 add_test(NAME mb4_r029 COMMAND mb4_r029_tests)
+
+add_executable(mb4_r030_tests Tests/r030.cpp)
+add_test(NAME mb4_r030 COMMAND mb4_r030_tests)
+
+add_executable(mb4_r031_tests Tests/r031.cpp)
+add_test(NAME mb4_r031 COMMAND mb4_r031_tests)
+
+add_executable(mb4_r032_tests Tests/r032.cpp)
+add_test(NAME mb4_r032 COMMAND mb4_r032_tests)
+
+add_executable(mb4_r033_tests Tests/r033.cpp)
+add_test(NAME mb4_r033 COMMAND mb4_r033_tests)
+
+add_executable(mb4_r034_tests Tests/r034.cpp)
+add_test(NAME mb4_r034 COMMAND mb4_r034_tests)
+
+add_executable(mb4_r035_tests Tests/r035.cpp)
+add_test(NAME mb4_r035 COMMAND mb4_r035_tests)
+
+add_executable(mb4_r036_tests Tests/r036.cpp)
+add_test(NAME mb4_r036 COMMAND mb4_r036_tests)
+
+add_executable(mb4_r037_tests Tests/r037.cpp)
+add_test(NAME mb4_r037 COMMAND mb4_r037_tests)
+
+add_executable(mb4_r038_tests Tests/r038.cpp)
+add_test(NAME mb4_r038 COMMAND mb4_r038_tests)
+
+add_executable(mb4_r039_tests Tests/r039.cpp)
+foreach(rate 44100 48000 96000 192000)
+  add_test(NAME mb4_r039_${rate} COMMAND mb4_r039_tests ${rate})
+endforeach()
+add_executable(mb4_r039_safety_tests Tests/r039_safety.cpp)
+add_test(NAME mb4_r039_safety COMMAND mb4_r039_safety_tests)
+
+add_executable(mb4_r040_tests Tests/r040.cpp)
+foreach(role 0 1 2 3 4 8)
+  add_test(NAME mb4_r040_role_${role} COMMAND mb4_r040_tests ${role})
+endforeach()
+add_test(NAME mb4_r040_mixed COMMAND mb4_r040_tests mixed)
+
+add_executable(mb4_r041_tests Tests/r041.cpp Tests/R041ReferenceProbe.h)
+foreach(rate 44100 48000 96000 192000)
+  add_test(NAME mb4_r041_${rate} COMMAND mb4_r041_tests ${rate})
+endforeach()
+
+add_executable(mb4_r043_tests Tests/r043.cpp DSP/StateMigration.h)
+add_test(NAME mb4_r043 COMMAND mb4_r043_tests)
+add_executable(mb4_r044_tests Tests/r044.cpp)
+target_link_libraries(mb4_r044_tests PRIVATE Threads::Threads)
+add_test(NAME mb4_r044 COMMAND mb4_r044_tests)
+add_executable(mb4_r045_tests Tests/r045.cpp)
+foreach(rate 44100 48000 96000 192000)
+  add_test(NAME mb4_r045_${rate} COMMAND mb4_r045_tests ${rate})
+endforeach()
+
+# Regression fixtures create multiple full-size engine/FFT states by value.
+# Reserve sufficient stack on MSVC test executables only, not the plugin.
+if(MSVC)
+  get_property(_mb4_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(_target IN LISTS _mb4_targets)
+    if(_target MATCHES "^mb4_.*tests$")
+      target_link_options(${_target} PRIVATE /STACK:8388608)
+    endif()
+  endforeach()
+endif()
