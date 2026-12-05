@@ -7,18 +7,21 @@ namespace mb4 {
 // 20 ms non-overlapping windows. 8 seconds of processed audio, no FFT or
 // allocations on the audio thread. Statistics use the actual detector filters.
 constexpr int LearnWindows=400;
-struct LearnWindow { Quad main{},side{},peak{},focusPeak{}; double mainPeak=0,sidePeak=0; };
+struct LearnWindow { Quad main{},side{},peak{},focusPeak{}; double mainPeak=0,sidePeak=0; Quad narrowPeak{}; bool narrowMeasured=false; };
 struct LearnData { unsigned token=0; bool disconnected=false; std::array<LearnWindow,LearnWindows> windows{}; };
 struct FocusGuess { double hz=0,q=3,depth=6,width=0; bool broadBass=false,combined=false,moving=false; };
 using FocusPlan=std::array<FocusGuess,4>;
-struct GuessBand { FocusGuess focus{}; bool selected=false; double threshold=-18,ratio=1,attack=10,release=100,knee=6,range=0,overlap=0,peak=-120; int source=ExternalBand; };
+enum class SignalKind { Unknown, ShortHits, SustainedLow, MidrangePhrases, MixedBed, Steady };
+struct SignalCharacter { SignalKind kind=SignalKind::Unknown; double duty=0,strongDuty=0,medianRunMs=0,intervalMs=0,crest=0,spread=0,lowShare=0,midShare=0,highShare=0,spectralCoverage=0; bool spectral=false; };
+inline const char* signalKindName(SignalKind k){switch(k){case SignalKind::ShortHits:return "Short hits";case SignalKind::SustainedLow:return "Sustained low end";case SignalKind::MidrangePhrases:return "Midrange phrases";case SignalKind::MixedBed:return "Mixed / layered";case SignalKind::Steady:return "Steady";default:return "Uncertain";}}
+struct GuessBand { FocusGuess focus{}; bool selected=false; double threshold=-18,ratio=1,attack=10,release=100,knee=6,range=0,overlap=0,peak=-120,glue=0,autoMakeup=0,mix=1.,warmth=0.; int source=ExternalBand; SignalCharacter character{}; double detectorPeak=-120., detectorCorrection=0.; bool detectorCalibrated=false,wide=false; };
 enum class GuessStatus { NoSignal, NoOverlap, Ready };
 struct Guess { GuessStatus status=GuessStatus::NoSignal; std::array<GuessBand,4> bands{}; int activeWindows=0; bool transient=false; std::array<double,2> peakHz{}; int peakCount=0; };
 // Single UI producer of requests, audio producer of result, single UI consumer.
 // Result slot is immutable while ready is true; tokens reject canceled results.
 struct LearnRequest { unsigned token=0;bool overrideCross=false,internal=false;std::array<double,3> cross{}; FocusPlan focus{}; };
 class Learner {
-  static_assert(std::atomic<unsigned>::is_always_lock_free,"lock-free learning tokens required");
+  static_assert(std::atomic<unsigned>::is_always_lock_free&&std::atomic<int>::is_always_lock_free&&std::atomic<bool>::is_always_lock_free,"lock-free learning request fields required");
   std::atomic<unsigned> request{0},progress{0};std::atomic<bool> hasCross{false}, internalMode{false};std::array<std::atomic<int>,3> requestedCross{{120,800,4000}};std::atomic<bool> ready{false};
   std::array<std::atomic<int>,4> requestedHz{},requestedQ{};
   unsigned serial=0,active=0;bool finished=false,published=false;
@@ -26,11 +29,13 @@ class Learner {
   std::array<double,3> cross{};LearnData capture{},mailbox{};LearnWindow window{};
   void restart(unsigned id,double sr,const std::array<double,3>& x){active=id;rate=sr;cross=x;finished=false;published=false;pos=frames=0;windowSize=std::max(1,int(std::round(sr*.020)));capture.token=id;capture.disconnected=false;window={};progress.store(0,std::memory_order_relaxed);}
 public:
-  unsigned start(bool internal=false){request.store(0,std::memory_order_release);internalMode.store(internal,std::memory_order_relaxed);hasCross.store(false,std::memory_order_relaxed);if(++serial==0)++serial;request.store(serial,std::memory_order_release);return serial;}
-  unsigned start(const std::array<double,3>& x,const FocusPlan& focus={},bool internal=false){request.store(0,std::memory_order_release);internalMode.store(internal,std::memory_order_relaxed);for(int i=0;i<3;++i)requestedCross[i].store(int(std::round(x[i])),std::memory_order_relaxed);for(int b=0;b<4;++b){requestedHz[b].store(int(std::round(focus[b].hz)),std::memory_order_relaxed);requestedQ[b].store(int(std::round(focus[b].q*100)),std::memory_order_relaxed);}hasCross.store(true,std::memory_order_relaxed);if(++serial==0)++serial;request.store(serial,std::memory_order_release);return serial;}
-  LearnRequest requested()const{LearnRequest r;r.token=request.load(std::memory_order_acquire);if(!r.token)return r;r.internal=internalMode.load(std::memory_order_relaxed);r.overrideCross=hasCross.load(std::memory_order_relaxed);if(r.overrideCross)for(int i=0;i<3;++i)r.cross[i]=requestedCross[i].load(std::memory_order_relaxed);if(r.overrideCross)for(int b=0;b<4;++b){r.focus[b].hz=requestedHz[b].load(std::memory_order_relaxed);r.focus[b].q=requestedQ[b].load(std::memory_order_relaxed)/100.;}if(request.load(std::memory_order_acquire)!=r.token)return {};return r;}
-  void cancel(){request.store(0,std::memory_order_release);}
-  int percent()const{return int(progress.load(std::memory_order_relaxed)*100/LearnWindows);}
+  // Sequentially consistent publication and snapshot of the small request.
+  // A matching nonzero token brackets all metadata reads; no spin or lock.
+  unsigned start(bool internal=false){request.store(0,std::memory_order_seq_cst);internalMode.store(internal,std::memory_order_seq_cst);hasCross.store(false,std::memory_order_seq_cst);if(++serial==0)++serial;request.store(serial,std::memory_order_seq_cst);return serial;}
+  unsigned start(const std::array<double,3>& x,const FocusPlan& focus={},bool internal=false){request.store(0,std::memory_order_seq_cst);internalMode.store(internal,std::memory_order_seq_cst);for(int i=0;i<3;++i)requestedCross[i].store(int(std::round(x[i])),std::memory_order_seq_cst);for(int b=0;b<4;++b){requestedHz[b].store(int(std::round(focus[b].hz)),std::memory_order_seq_cst);requestedQ[b].store(int(std::round(focus[b].q*100)),std::memory_order_seq_cst);}hasCross.store(true,std::memory_order_seq_cst);if(++serial==0)++serial;request.store(serial,std::memory_order_seq_cst);return serial;}
+  LearnRequest requested()const{LearnRequest r;r.token=request.load(std::memory_order_seq_cst);if(!r.token)return r;r.internal=internalMode.load(std::memory_order_seq_cst);r.overrideCross=hasCross.load(std::memory_order_seq_cst);if(r.overrideCross)for(int i=0;i<3;++i)r.cross[i]=requestedCross[i].load(std::memory_order_seq_cst);if(r.overrideCross)for(int b=0;b<4;++b){r.focus[b].hz=requestedHz[b].load(std::memory_order_seq_cst);r.focus[b].q=requestedQ[b].load(std::memory_order_seq_cst)/100.;}if(request.load(std::memory_order_seq_cst)!=r.token)return {};return r;}
+  void cancel(){request.store(0,std::memory_order_seq_cst);}
+  int percent()const{return request.load(std::memory_order_acquire)?int(progress.load(std::memory_order_relaxed)*100/LearnWindows):0;}
   void resetAudio(){active=0;finished=false;}
   bool beginBlock(double sr,const std::array<double,3>& x,bool connected){return beginBlock(sr,x,connected,requested().token);}
   bool beginBlock(double sr,const std::array<double,3>& x,bool connected,unsigned id){
@@ -43,7 +48,8 @@ public:
     if(!connected)capture.disconnected=true;
     return true;
   }
-  void push(const AnalysisSample& s){if(finished)return;for(int i=0;i<4;++i){window.main[i]+=s.mainPower[i];window.side[i]+=s.sidePower[i];window.peak[i]=std::max(window.peak[i],s.sidePeak[i]);window.focusPeak[i]=std::max(window.focusPeak[i],s.focusPeak[i]);}window.mainPeak=std::max(window.mainPeak,s.mainPeak);window.sidePeak=std::max(window.sidePeak,s.fullSidePeak);
+  bool capturing()const{return active!=0&&!finished&&request.load(std::memory_order_relaxed)==active;} // audio-thread only, after successful beginBlock
+  void push(const AnalysisSample& s){if(!capturing())return;for(int i=0;i<4;++i){window.main[i]+=s.mainPower[i];window.side[i]+=s.sidePower[i];window.peak[i]=std::max(window.peak[i],s.sidePeak[i]);window.focusPeak[i]=std::max(window.focusPeak[i],s.focusPeak[i]);}if(s.narrowMeasured){window.narrowMeasured=true;for(int i=0;i<4;++i)window.narrowPeak[i]=std::max(window.narrowPeak[i],s.narrowPeak[i]);}window.mainPeak=std::max(window.mainPeak,s.mainPeak);window.sidePeak=std::max(window.sidePeak,s.fullSidePeak);
     if(++frames==windowSize){for(int i=0;i<4;++i){window.main[i]/=frames;window.side[i]/=frames;}capture.windows[pos++]=window;window={};frames=0;progress.store(unsigned(pos),std::memory_order_relaxed);if(pos==LearnWindows){finished=true;if(!ready.load(std::memory_order_acquire)){mailbox=capture;published=true;ready.store(true,std::memory_order_release);}}}
   }
   bool take(LearnData& out){if(!ready.load(std::memory_order_acquire))return false;out=mailbox;ready.store(false,std::memory_order_release);return true;}
@@ -330,22 +336,185 @@ inline void adjustStrength(Guess& g, Strength s){
   }
 }
 inline void adjustFocusStrength(FocusPlan& plan,Strength s){for(auto& f:plan)if(f.hz>0){f.depth=std::min((f.broadBass?66.:maxFocusDepth)*strengthCeilingScale(s),f.depth*strengthFactor(s));if(f.width>0){f.width=std::clamp(f.width*(f.combined?(s==Strength::Heavy?1.15:1.):(s==Strength::Light?.65:s==Strength::Heavy?1.15:s==Strength::Aggressive?1.:.85)),0.,maxFocusWidth);if(f.combined||f.moving){const double r=std::exp2(f.width*.5);f.q=std::clamp(std::min(f.q,std::floor(20./(r-1./r))/20.),.35,12.);}}}}
-// Analyze the private, unprocessed main-signal detector, not the output.
-inline Guess recommendInternal(const LearnData& d,int count,Strength strength){
+// Internal compression is about dynamics, not carving space for another
+// track. Keep the external overlap/ducking strength policy independent.
+struct InternalDynamicsProfile {
+  double peak=-120., body=-120., crest=0., intervalMs=0.;
+  bool transient=false;
+};
+inline InternalDynamicsProfile internalDynamics(const LearnData& d,int band){
+  InternalDynamicsProfile p;
+  std::array<double,LearnWindows> levels{},crests{},intervals{};
+  double maxPeak=0.;for(const auto& w:d.windows)maxPeak=std::max(maxPeak,w.peak[band]);
+  if(maxPeak<amp(-75))return p;
+  const double gate=std::max(amp(-75),maxPeak*.025);
+  int n=0,nc=0,ni=0,lastOnset=-100;double baseline=-120.;bool initialized=false;
+  for(int i=0;i<LearnWindows;++i){const auto& w=d.windows[i];
+    const double peak=w.peak[band],level=db(peak),rms=db(std::sqrt(std::max(0.,w.main[band])));
+    if(peak>=gate){levels[n++]=level;if(w.main[band]>1e-16)crests[nc++]=std::clamp(level-rms,0.,40.);}
+    // Detect a rise relative to a recent falling envelope. Hysteresis and a
+    // refractory period prevent a sustained hit from becoming many onsets.
+    if(!initialized){baseline=rms;initialized=true;}
+    if(peak>=gate&&rms>baseline+6.&&i-lastOnset>=5){
+      if(lastOnset>=0){const double ms=(i-lastOnset)*20.;if(ms>=100.&&ms<=1500.)intervals[ni++]=ms;}
+      lastOnset=i;baseline=rms;
+    }
+    baseline+=(rms-baseline)*(rms<baseline?.55:.18);
+  }
+  if(n<5)return p;
+  p.peak=quantile(levels,n,.92);p.body=quantile(levels,n,.45);
+  p.crest=quantile(crests,nc,.80);
+  // Require repeated, reasonably consistent intervals, not a BPM guess from
+  // one isolated transient or a pause between unrelated musical phrases.
+  if(ni>=3){const double med=quantile(intervals,ni,.5);int near=0;
+    for(int i=0;i<ni;++i)near+=std::abs(intervals[i]-med)<=med*.25;
+    if(near>=3&&near*3>=ni*2)p.intervalMs=med;
+  }
+  p.transient=p.crest>=8.||p.peak-p.body>=8.||p.intervalMs>0.;
+  return p;
+}
+// Characterization only (R037). Do not equate frequency or envelope with
+// instrument identity. No audio-thread changes and no new parameters.
+inline SignalCharacter characterizeInternal(const LearnData& d,int band,const InternalDynamicsProfile& dynamics,const PeakProfile* spectrum=nullptr,const std::array<double,3>& cross={120,800,4000},int count=4){
+  SignalCharacter c; if(band<0||band>=count||count<1||count>4||dynamics.peak<=-120.)return c;
+  c.crest=dynamics.crest;c.spread=std::max(0.,dynamics.peak-dynamics.body);c.intervalMs=dynamics.intervalMs;
+  double top=0.;for(const auto& w:d.windows)top=std::max(top,std::sqrt(std::max(0.,w.main[band])));
+  if(top<amp(-75))return c;
+  const double activeGate=std::max(amp(-75),top*amp(-30)),strongGate=std::max(activeGate,top*amp(-12));
+  std::array<double,LearnWindows> runs{};int active=0,strong=0,run=0,nr=0;
+  for(const auto& w:d.windows){const double rms=std::sqrt(std::max(0.,w.main[band]));active+=rms>=activeGate;
+    if(rms>=strongGate){++strong;++run;}else if(run){runs[nr++]=run*20.;run=0;}}
+  if(run)runs[nr++]=run*20.;c.duty=double(active)/LearnWindows;c.strongDuty=double(strong)/LearnWindows;c.medianRunMs=quantile(runs,nr,.5);
+  // Require a meaningful duration of accepted FFT frames; a dropped queue
+  // or a short burst may leave insufficient spectral evidence. Main-only.
+  if(spectrum&&spectrum->rate>0&&spectrum->bins()>2&&spectrum->frames>=3){
+    c.spectralCoverage=std::min(1.,spectrum->frames*double(spectrum->fftSize())/(8.*spectrum->rate));
+    double total=0.,local=0.,low=0.,mid=0.,high=0.;
+    for(int i=1;i<spectrum->bins();++i){const double f=spectrum->hz(i),v=spectrum->main[i];if(f<20.||f>std::min(20000.,spectrum->rate*.45)||!std::isfinite(v)||v<=0.)continue;total+=v;if(bandAt(f,cross,count)!=band)continue;local+=v;if(f<250.)low+=v;else if(f<4000.)mid+=v;else high+=v;}
+    if(c.spectralCoverage>=.125&&total>1e-10&&local/total>=.005&&local/spectrum->frames>=1e-8){c.spectral=true;c.lowShare=low/local;c.midShare=mid/local;c.highShare=high/local;}
+  }
+  // Short repeated attacks require both temporal evidence and a real gap in
+  // strong energy. A periodic but nearly constant bass is not a drum hit.
+  if(active<10)return c;
+  const bool shortEvents=nr>=3&&c.medianRunMs<=140.&&c.strongDuty<=.45&&(c.spread>=7.||c.crest>=8.||c.intervalMs>0.);
+  if(shortEvents){c.kind=SignalKind::ShortHits;return c;}
+  if(c.spectral&&c.lowShare>=.80&&c.duty>=.70&&c.strongDuty>=.55&&c.crest<=9.){c.kind=SignalKind::SustainedLow;return c;}
+  // A continuous bed spanning frequency regions is a different compression
+  // problem from isolated hits. Do not claim to identify a mix bus.
+  if(c.spectral&&c.duty>=.85&&c.strongDuty>=.60&&std::max({c.lowShare,c.midShare,c.highShare})<=.80&&dynamics.transient){c.kind=SignalKind::MixedBed;return c;}
+  if(c.spectral&&c.midShare>=.70&&nr>=2&&c.medianRunMs>=180.&&c.strongDuty>=.20&&c.strongDuty<=.85&&c.intervalMs==0.&&c.spread>=6.){c.kind=SignalKind::MidrangePhrases;return c;}
+  if(c.duty>=.90&&c.strongDuty>=.85&&c.spread<5.&&c.crest<8.)c.kind=SignalKind::Steady;
+  return c;
+}
+// Fit the actual soft-knee transfer curve, not the hard-knee approximation.
+// Called only during recommendation on the main/UI thread.
+inline double internalThreshold(double peak,double target,double ratio,double knee,double range){
+  double lo=minThreshold,hi=0.;
+  for(int i=0;i<32;++i){const double mid=(lo+hi)*.5;
+    if(-curve(peak,mid,ratio,knee,range)>target)lo=mid;else hi=mid;
+  }return (lo+hi)*.5;
+}
+inline Guess recommendInternal(const LearnData& d,int count,Strength strength,const PeakProfile* spectrum=nullptr,const std::array<double,3>& cross={120,800,4000}){
   Guess g;count=std::clamp(count,1,4);Quad energy{};double total=0,top=0;
   for(auto& w:d.windows)top=std::max(top,w.mainPeak);
   if(top<amp(-75))return g;
   for(auto& w:d.windows){if(w.mainPeak<std::max(amp(-75),top*.01))continue;++g.activeWindows;for(int b=0;b<count;++b)energy[b]+=w.main[b];}
   for(auto v:energy)total+=v;if(g.activeWindows<10||total<=1e-18)return g;
   g.status=GuessStatus::NoOverlap;
+  constexpr std::array<double,4> targets{1.4,2.8,4.5,7.0},limits{2.5,4.0,6.0,9.0},ratios{1.7,2.4,3.5,5.0};
+  const int mode=std::clamp(int(strength),0,3);
   for(int b=0;b<count;++b){if(energy[b]/total<.003)continue;
-    std::array<double,LearnWindows> levels{};double peak=0;int n=0;for(auto& w:d.windows)peak=std::max(peak,w.peak[b]);
-    for(auto& w:d.windows)if(w.peak[b]>=std::max(amp(-75),peak*.025))levels[n++]=db(w.peak[b]);if(n<5)continue;
-    auto& q=g.bands[b];q.selected=true;q.source=InternalBand;q.peak=quantile(levels,n,.85);double low=quantile(levels,n,.35),spread=std::max(0.,q.peak-low);
-    double f=strengthFactor(strength),desired=std::clamp((2.+spread*.22)*f,1.,(strength==Strength::Heavy?24.:14.)*strengthCeilingScale(strength));
-    q.ratio=std::clamp(1.+(1.5+spread*.10)*f,1.5,strength==Strength::Heavy?20.:12.);q.threshold=std::clamp(q.peak-desired/(1.-1./q.ratio),minThreshold,0.);
-    q.attack=spread>10?3.:12.;q.release=spread>10?90.:160.;q.knee=6.;q.range=desired+3.;q.overlap=energy[b]/total;g.status=GuessStatus::Ready;
+    const auto p=internalDynamics(d,b);if(p.peak<=-120.)continue;
+    auto& q=g.bands[b];q.selected=true;q.source=InternalBand;q.peak=p.peak;q.character=characterizeInternal(d,b,p,spectrum,cross,count);
+    // Already even material needs less control. Do not chase every transient
+    // by lowering threshold until a time-averaged reduction target is met.
+    const double spread=std::max(0.,p.peak-p.body);
+    const double desired=targets[mode]*(.72+.28*std::clamp(spread/10.,0.,1.));
+    q.ratio=ratios[mode];q.range=limits[mode];
+    // A wider knee eases into reduction on dynamic material. Keep the
+    // calibrated wet peak target, then let dry signal through rather than
+    // compensating for parallel mixing by lowering the threshold.
+    constexpr std::array<double,4> transientKnee{16.,14.,10.,8.},steadyKnee{12.,10.,8.,6.};
+    constexpr std::array<double,4> transientMix{.70,.75,.85,.95},steadyMix{.85,.90,.95,1.};
+    q.knee=p.transient?transientKnee[mode]:steadyKnee[mode];
+    q.mix=p.transient?transientMix[mode]:steadyMix[mode];
+    constexpr std::array<double,4> glueLimits{.5,1.,1.5,2.};
+    q.glue=glueLimits[mode]*(p.transient?.6:1.);
+    q.autoMakeup=.75; // recover most, not all, measured ordinary energy loss
+    // Conservative, optional coloration: loud material needs less drive because
+    // the saturation stage is already level dependent. Preserve sharp attacks.
+    constexpr std::array<double,4> saturation{.18,.25,.32,.40};
+    q.warmth=std::clamp(saturation[mode]*(p.transient?.65:1.)*std::clamp((-p.peak+3.)/15.,.55,1.),.05,.40);
+    q.threshold=internalThreshold(q.peak,desired,q.ratio,q.knee,q.range);
+    // Let drum-like hits breathe. More aggressive modes have progressively
+    // faster attacks, but never the previous automatic 3 ms default.
+    constexpr std::array<double,4> transientAttack{32.,26.,22.,18.},steadyAttack{20.,16.,12.,8.};
+    q.attack=p.transient?transientAttack[mode]:steadyAttack[mode];
+    // Release is an exponential time constant. About three time constants
+    // fit before a recurring hit; leave a little room for its decay.
+    q.release=p.intervalMs>0.?std::clamp((p.intervalMs-q.attack)*.25,45.,280.):(p.transient?110.:180.);
+    q.overlap=energy[b]/total;g.status=GuessStatus::Ready;
   }return g;
+}
+// R038: separate characterization/baseline from the production profile policy.
+// These are conservative acoustic-role presets, not instrument recognition.
+// Never increase wet GR merely to compensate for dry blend or makeup.
+inline Guess recommendProfiledInternal(const LearnData& d,int count,Strength strength,const PeakProfile* spectrum=nullptr,const std::array<double,3>& cross={120,800,4000}){
+  auto g=recommendInternal(d,count,strength,spectrum,cross);
+  const int m=std::clamp(int(strength),0,3);
+  struct Policy { double target,range,glue,recovery,warmth; std::array<double,4> attack,release,ratio,knee,mix; };
+  constexpr Policy hits{.85,.85,.70,.60,.75,{38,32,26,20},{95,100,105,110},{1.6,2.1,3.,4.3},{18,16,12,10},{.60,.68,.80,.90}};
+  constexpr Policy bass{.85,.85,.95,.70,.90,{30,26,22,18},{260,240,220,200},{1.6,2.1,2.9,4.},{14,12,10,8},{.85,.90,.95,1.}};
+  constexpr Policy phrases{1.,.90,.95,.75,.85,{24,20,16,12},{190,170,150,130},{1.7,2.3,3.2,4.5},{16,14,12,10},{.80,.87,.93,.98}};
+  constexpr Policy mixed{.80,.80,1.,.65,.75,{38,32,26,22},{190,170,150,130},{1.5,1.8,2.3,3.},{18,16,14,12},{.75,.82,.90,.96}};
+  constexpr Policy steady{.35,.50,.35,.45,.50,{32,28,24,20},{280,260,240,220},{1.3,1.5,1.8,2.2},{12,12,10,8},{.70,.78,.85,.92}};
+  for(auto& q:g.bands){if(!q.selected||q.source!=InternalBand)continue;
+    const Policy* p=nullptr;switch(q.character.kind){case SignalKind::ShortHits:p=&hits;break;case SignalKind::SustainedLow:p=&bass;break;case SignalKind::MidrangePhrases:p=&phrases;break;case SignalKind::MixedBed:p=&mixed;break;case SignalKind::Steady:p=&steady;break;default:continue;}
+    // Refit the original attainable wet peak target using the new curve.
+    const double target=-curve(q.peak,q.threshold,q.ratio,q.knee,q.range)*p->target;
+    q.attack=p->attack[m];q.release=p->release[m];q.ratio=p->ratio[m];q.knee=p->knee[m];q.mix=p->mix[m];q.range*=p->range;
+    if(q.character.kind==SignalKind::ShortHits&&q.character.intervalMs>0.)q.release=std::clamp((q.character.intervalMs-q.attack)*.20,35.,250.);
+    if(q.character.kind==SignalKind::MixedBed&&q.character.intervalMs>0.)q.release=std::clamp((q.character.intervalMs-q.attack)*.30,65.,250.);
+    q.threshold=internalThreshold(q.peak,target,q.ratio,q.knee,q.range);
+    q.glue=std::min(q.range*.5,q.glue*p->glue);q.autoMakeup=p->recovery;q.warmth*=p->warmth;
+  }return g;
+}
+// R039: measure the detector's own robust peak distribution, never chase
+// blended or makeup-corrected output. Preserve R038 on incomplete evidence.
+inline Guess recommendDetectorAwareInternal(const LearnData& d,int count,Strength strength,const PeakProfile* spectrum=nullptr,const std::array<double,3>& cross={120,800,4000}){
+  auto g=recommendProfiledInternal(d,count,strength,spectrum,cross);
+  for(int b=0;b<std::clamp(count,1,4);++b){auto& q=g.bands[b];if(!q.selected||q.character.kind==SignalKind::Unknown)continue;
+    double top=0.,bandTop=0.;int measured=0;for(const auto& w:d.windows){if(w.narrowMeasured){++measured;top=std::max(top,w.narrowPeak[b]);}bandTop=std::max(bandTop,w.peak[b]);}
+    if(measured!=LearnWindows||top<amp(-75)||bandTop<amp(-75))continue;
+    const double gate=std::max(amp(-75),top*.025),bandGate=std::max(amp(-75),bandTop*.025);
+    std::array<double,LearnWindows> levels{};int n=0,active=0;
+    for(const auto& w:d.windows){active+=w.peak[b]>=bandGate;if(w.narrowPeak[b]>=gate)levels[n++]=db(w.narrowPeak[b]);}
+    if(n<10||n*2<active)continue;
+    q.detectorPeak=quantile(levels,n,.92);q.detectorCalibrated=true;
+    // Cap movement in either direction. An unusually strong held spectral
+    // peak should also raise the threshold rather than overcompress.
+    const double deficit=q.detectorPeak-q.peak;
+    // Severe spectral under-read on short hits: use the already existing
+    // conventional split-band compressor, not a huge spectral threshold cut.
+    // No full-track detector is substituted in a multiband layout.
+    if(q.character.kind==SignalKind::ShortHits&&deficit< -9.){
+      q.wide=true;const double original=q.threshold;
+      // The wide detector has no narrow-filter settling/peak hold. Move the
+      // knee into the hit body and shorten attack, retaining the dry blend.
+      q.threshold=std::max(minThreshold,q.threshold-5.);q.attack=std::max(12.,q.attack*.65);q.detectorCorrection=q.threshold-original;continue;}
+    const double delta=std::clamp(deficit,-9.,6.);
+    const double old=q.threshold;q.threshold=std::clamp(old+delta,minThreshold,0.);q.detectorCorrection=q.threshold-old;
+  }return g;
+}
+// Optional learn permissions are independent of the live DSP values. A false
+// permission never writes a value, including zero. External values remain dormant.
+struct ExtraPermissions { bool glue=false,recovery=false,warmth=false; };
+struct ExtraWrite { bool enabled=false; double value=0.; };
+inline std::array<ExtraWrite,3> extraWrites(const GuessBand& q,bool internal,ExtraPermissions p){
+  if(!internal || (q.selected && q.source>=ExternalBand))return {};
+  return {{{p.glue&&!q.wide,q.selected&&q.source==InternalBand?q.glue:0.},
+           {p.recovery,q.selected?q.autoMakeup*100.:0.},
+           {p.warmth,q.selected?q.warmth*100.:0.}}};
 }
 // No automatic overwrite if the user/host changed parameters during learning.
 template<size_t N> inline bool unchanged(const std::array<double,N>& a,const std::array<double,N>& b){for(size_t i=0;i<N;++i)if(std::abs(a[i]-b[i])>1e-8)return false;return true;}

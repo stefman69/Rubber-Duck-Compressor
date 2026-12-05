@@ -14,8 +14,17 @@ int main(){try{
     near(e.effectiveReduction(0),db(.75+.25*amp(-15)),1e-8,"effective GR");
     p.band[0].bypass=true;e.set(p);for(int i=0;i<int(rate*.3);++i)e.tick(.2,.3,1,1,true);near(e.effectiveReduction(0),0,1e-8,"bypass meter");
     p.audition=0;p.output=-6;e.set(p);for(int i=0;i<int(rate*.4);++i){auto y=e.tick(.2,.3,.4,-.6,true);if(i==int(rate*.4)-1){near(y[0],.4*amp(-6),1e-8,"external listen L");near(y[1],-.6*amp(-6),1e-8,"external listen R");}}
-    p.band[0].source=InternalFull;e.set(p);auto y=e.tick(.2,.3,.4,-.6,true);near(y[0],.2*amp(-6),1e-8,"internal listen");
-    p.band[0].source=ExternalFull;e.set(p);y=e.tick(.2,.3,.4,-.6,false);near(y[0],0,1e-8,"disconnected audition silence");
+    // R045 intentionally crossfades source changes for 15 ms, including audition.
+    // Verify every sample of the transition, both channels, and settled source.
+    const int fade=std::max(1,int(rate*.015));
+    p.band[0].source=InternalFull;e.set(p);
+    for(int i=0;i<=fade;++i){auto y=e.tick(.2,.3,.4,-.6,true);double t=double(i)/fade;
+      near(y[0],(.4+t*(.2-.4))*amp(-6),1e-8,"internal listen L source fade");
+      near(y[1],(-.6+t*(.3+.6))*amp(-6),1e-8,"internal listen R source fade");}
+    p.band[0].source=ExternalFull;e.set(p);
+    for(int i=0;i<=fade;++i){auto y=e.tick(.2,.3,.4,-.6,false);double t=double(i)/fade;
+      near(y[0],.2*(1.-t)*amp(-6),1e-8,"disconnected audition L source fade");
+      near(y[1],.3*(1.-t)*amp(-6),1e-8,"disconnected audition R source fade");}
     p.audition=-1;Engine ref;ref.reset(rate);ref.set(p);e.set(p);for(int i=0;i<int(rate*.5);++i){double x=.2*std::sin(2*pi*440*i/rate);auto a=e.tick(x,x,0,0,false),b=ref.tick(x,x,0,0,false);if(i>rate*.4)near(a[0],b[0],1e-8,"audition exit");}
     auto fStorage=std::make_unique<SpectrumFrame>();auto& f=*fStorage;f.rate=rate;for(int i=0;i<FFTSize;++i){f.l[i]=float(.5*std::sin(2*pi*64*i/FFTSize));f.r[i]=-f.l[i];}auto fftStorage=std::make_unique<Spectrum>();auto& fft=*fftStorage;auto sp=fft.analyze(f);int peak=int(std::max_element(sp.begin(),sp.end())-sp.begin());check(peak==64,"FFT peak frequency");near(sp[64],db(.5),.001,"FFT amplitude anti-phase");
   }
