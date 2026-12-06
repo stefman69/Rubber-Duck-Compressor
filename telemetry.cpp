@@ -37,7 +37,42 @@ int main(){try{
   std::cout<<"PASS six mono/stereo bus arrangements, no-sidechain and mono/stereo sidechain\n";
   auto tStorage=std::make_unique<Telemetry>();auto& t=*tStorage;t.reset(48000);for(int i=0;i<FFTSize;++i)t.push(.25,-.5,.125,.25,{-3,-6,-9,-12});MeterValues m{};t.meters(m);for(int j=0;j<8;++j)near(m[j],std::array<float,8>{.25,.5,.125,.25,3,6,9,12}[j],1e-6,"meter level");auto frameStorage=std::make_unique<SpectrumFrame>();auto& frame=*frameStorage;check(t.popLatest(frame),"frame delivered");near(frame.r[FFTSize-1],-.5,0,"frame content");check(!t.popLatest(frame),"queue empty");
   for(int i=0;i<FFTSize*8;++i)t.push(1,1,1,1,{});check(t.popLatest(frame),"full queue survives");check(!t.popLatest(frame),"full queue drained");for(int i=0;i<FFTSize;++i)t.push(.125,.125,0,0,{});check(t.popLatest(frame),"queue resumes");near(frame.l[0],.125,0,"queue resumed content");
-  t.reset(48000);std::atomic<bool> done{false};std::thread producer([&]{for(int k=1;k<=100;++k)for(int j=0;j<FFTSize;++j)t.push(k,-k,0,0,{});done.store(true);});int received=0;bool intact=true;do{if(t.popLatest(frame)){++received;for(int j=0;j<FFTSize;++j)if(frame.l[j]!=frame.l[0]||frame.r[j]!=-frame.l[0])intact=false;}else std::this_thread::yield();}while(!done.load());producer.join();check(received>0&&intact,"SPSC intact");std::cout<<"PASS meter values, FFT frame queue saturation/recovery, concurrent transfer\n";
+  // The producer can finish between an empty pop and the completion check.
+  // Drain after joining, even if no frame was observed while it was running.
+  // Exercise both a deliberately delayed consumer and normal concurrent reads.
+  for(bool delayedConsumer:{true,false}){
+    t.reset(48000);const unsigned epoch=t.resetVersion();
+    check(!t.popLatest(frame),"SPSC starts empty");
+    std::atomic<bool> done{false};
+    std::thread producer([&]{
+      for(int k=1;k<=100;++k){
+        for(int j=0;j<FFTSize;++j)t.push(k,-k,k*.5,-k*.5,{},k*.25,-k*.25,3);
+        if(k%3==0)std::this_thread::yield();
+      }
+      done.store(true,std::memory_order_release);
+    });
+    int received=0;bool intact=true;unsigned last=0;
+    auto consume=[&]{
+      if(!t.popLatest(frame))return false;
+      ++received;
+      const float k=frame.l[0];
+      if(frame.sequence<=last||frame.resetGeneration!=epoch||frame.rate!=48000||k<1||k>100||k!=std::floor(k))intact=false;
+      last=frame.sequence;
+      for(int j=0;j<FFTSize;++j)
+        if(frame.l[j]!=k||frame.r[j]!=-k||frame.ol[j]!=k*.5f||frame.orr[j]!=-k*.5f||frame.sl[j]!=k*.25f||frame.sr[j]!=-k*.25f)intact=false;
+      return true;
+    };
+    if(!delayedConsumer){
+      while(!done.load(std::memory_order_acquire))if(!consume())std::this_thread::yield();
+    }
+    producer.join();
+    while(consume()){} // The producer is stopped, so this drain is bounded.
+    check(received>0,"SPSC delivered at least one frame after final drain");
+    check(intact,"SPSC intact: all channels, frame epoch and sequence");
+    check(!t.popLatest(frame),"SPSC final queue empty");
+    std::cout<<"PASS SPSC "<<(delayedConsumer?"delayed consumer":"concurrent consumer")<<": "<<received<<" intact latest frames\n";
+  }
+  std::cout<<"PASS meter values, FFT frame queue saturation/recovery, concurrent transfer\n";
   // Independent raw main / auxiliary spectra, source-specific detector and output gain.
   for(double rate:{44100.,48000.,96000.,192000.}){
     auto teleStorage=std::make_unique<Telemetry>();auto& tele=*teleStorage;tele.reset(rate);auto fftStorage=std::make_unique<Spectrum>();auto& fft=*fftStorage;auto frameStorage=std::make_unique<SpectrumFrame>();auto& frame=*frameStorage;MeterValues m{};
