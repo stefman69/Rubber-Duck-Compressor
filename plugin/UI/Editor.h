@@ -30,7 +30,7 @@ inline mb4::Band bandOf(MB4Dynamics& p,int b){mb4::Band q;auto v=[&](int f){retu
 struct Display {
   mb4::Spectrum fft;mb4::SpectrumFrame frame;std::array<float,mb4::Bins> spec{},sideSpec{},outputSpec{};mb4::MeterValues meters{};mb4::SpectralValues spectralGains{},internalCenters{};mb4::Quad glueGains{},makeupGains{};
   double rate=48000;unsigned seq=0,mask=0;bool valid=false,live=false,showSide=true,duplicate=false,showDucks=DuckPreference::load();std::filesystem::path duckPrefPath=DuckPreference::path();unsigned resetSeen=0,captureRoute=0,captureReset=0;bool captureContextKnown=false;using Clock=std::chrono::steady_clock;Clock::time_point last=Clock::now(),lastSpectrum=last;
-  mb4::PeakProfile profile,longProfile;std::unique_ptr<mb4::LongSpectrum> longFFT;mb4::Guess guess;unsigned token=0;bool hasGuess=false,appliedGuess=false,editedDuringLearn=false,secondPass=false,internal=false,manualPending=false;std::array<double,NumParams> before{};std::array<double,3> proposed{};mb4::FocusPlan focusPlan{};int learnedCount=4;std::string learnStatus="Waiting for audio"; IControl* strengthControl=nullptr;IControl* graphControl=nullptr;bool strengthVisible=false,attached=false;
+  mb4::PeakProfile profile,longProfile;std::unique_ptr<mb4::LongSpectrum> longFFT;mb4::Guess guess,optionalGuess;unsigned token=0,pendingExtras=0;bool extrasOnly=false,optionalGuessReady=false;bool hasGuess=false,appliedGuess=false,editedDuringLearn=false,secondPass=false,internal=false,manualPending=false;std::array<double,NumParams> before{};std::array<double,3> proposed{};mb4::FocusPlan focusPlan{};int learnedCount=4;std::string learnStatus="Waiting for audio"; IControl* strengthControl=nullptr;IControl* graphControl=nullptr;bool strengthVisible=false,attached=false;
   // Per-instance safety: the global Auto Apply preference is not permission to
   // overwrite compression restored by a host or manually changed by the user.
   bool settingsKnown=false,settingsProtected=false;unsigned restoreSeen=0;
@@ -46,7 +46,7 @@ struct Display {
     const auto generation=p.restoredState.load(std::memory_order_acquire);
     if(generation==restoreSeen)return false;
     restoreSeen=generation;captureContextKnown=false;p.learner.cancel();token=0;manualPending=false;secondPass=false;
-    hasGuess=false;appliedGuess=false;editedDuringLearn=false;guess={};focusPlan={};
+    hasGuess=false;appliedGuess=false;editedDuringLearn=false;pendingExtras=0;extrasOnly=false;optionalGuessReady=false;guess={};optionalGuess={};focusPlan={};
     profile.clear();longProfile.clear();if(longFFT)longFFT->clear();
     settingsKnown=true;settingsProtected=true;knownSettings=params(p);p.learnAttempted=true;
     learnStatus="Session restored - Learn / relearn to change";return true;
@@ -69,39 +69,45 @@ struct Display {
       if(!compressionUnchanged(knownSettings,current))settingsProtected=true;
     }
     if(settingsProtected){
-      if(token)editedDuringLearn=true;
-      else if(!hasGuess){p.learnAttempted=true;learnStatus="Settings kept - Learn / relearn to change";}
+      if(token&&!extrasOnly)editedDuringLearn=true;
+      else if(!token&&!hasGuess&&!pendingExtras){p.learnAttempted=true;learnStatus="Settings kept - Learn / relearn to change";}
     }
   }
   void detach(){attached=false;for(auto& v:controls)v.clear();shownCount=0;strengthControl=nullptr;graphControl=nullptr;strengthVisible=false;}
   void syncCount(MB4Dynamics& p){if(!attached&&!strengthControl&&controls[0].empty())return;int n=countOf(p);if(n==shownCount)return;shownCount=n;for(int i=0;i<4;++i)for(auto* c:controls[i])c->Hide(i!=n-1);if(p.audition.load()>=n)p.audition.store(-1);}
   void syncStrength(MB4Dynamics& p){if(strengthControl&&strengthVisible!=p.autoApplyLearn){strengthVisible=p.autoApplyLearn;strengthControl->Hide(!strengthVisible);}}
-  void start(MB4Dynamics& p,bool explicitRequest=true){if(explicitRequest)rearm(p);else if(settingsProtected)return;manualPending=false;captureRoute=p.telemetry.routeVersion();captureReset=p.telemetry.resetVersion();captureContextKnown=true;internal=!p.externalSeen&&!sideSignal();p.learner.cancel();for(int i=0;i<4;++i)if(!p.telemetry.popNext(frame))break;mb4::LearnData stale;p.learner.take(stale);profile.clear();longProfile.clear();if(!longFFT)longFFT=std::make_unique<mb4::LongSpectrum>();longFFT->clear();guess={};focusPlan={};hasGuess=false;appliedGuess=false;editedDuringLearn=false;secondPass=false;before=params(p);proposed=crossOf(p);learnedCount=countOf(p);token=p.learner.start(internal);p.learnAttempted=true;learnStatus=internal?"Learning: main audio dynamics":"Learning: analyzing overlap / peaks";}
-  void cancel(MB4Dynamics& p){captureContextKnown=false;manualPending=false;p.learner.cancel();token=0;secondPass=false;learnStatus="Learning canceled";}
+  void start(MB4Dynamics& p,bool explicitRequest=true,bool onlyExtras=false){if(!onlyExtras){if(explicitRequest)rearm(p);else if(settingsProtected)return;}extrasOnly=onlyExtras;optionalGuessReady=false;optionalGuess={};manualPending=false;captureRoute=p.telemetry.routeVersion();captureReset=p.telemetry.resetVersion();captureContextKnown=true;internal=onlyExtras||(!p.externalSeen&&!sideSignal());p.learner.cancel();for(int i=0;i<4;++i)if(!p.telemetry.popNext(frame))break;mb4::LearnData stale;p.learner.take(stale);profile.clear();longProfile.clear();if(!longFFT)longFFT=std::make_unique<mb4::LongSpectrum>();longFFT->clear();guess={};focusPlan={};hasGuess=false;appliedGuess=false;editedDuringLearn=false;secondPass=false;before=params(p);proposed=crossOf(p);learnedCount=countOf(p);token=p.learner.start(internal);p.learnAttempted=true;learnStatus=onlyExtras?"Learning: optional effects only":internal?"Learning: main audio dynamics":"Learning: analyzing overlap / peaks";}
+  void cancel(MB4Dynamics& p){pendingExtras=0;extrasOnly=false;optionalGuessReady=false;captureContextKnown=false;manualPending=false;p.learner.cancel();token=0;secondPass=false;learnStatus="Learning canceled";}
   bool sameLayout(MB4Dynamics& p)const{if(countOf(p)!=learnedCount)return false;auto x=crossOf(p);for(int i=0;i<3;++i)if(std::abs(x[i]-before[i])>.51)return false;return true;}
   static mb4::ExtraPermissions extraPermissions(MB4Dynamics& p){return {p.GetParam(AutoGlue)->Value()!=0.,p.GetParam(AutoRecovery)->Value()!=0.,p.GetParam(AutoWarmth)->Value()!=0.};}
-  // Turning on one permission can reuse a still-current, already applied
-  // internal recommendation. Never reapply core dynamics or overwrite a manual edit.
+  // Explicit opt-in requests an effects-only capture when no current safe
+  // recommendation exists. No automatic core edits are authorized by this.
+  const mb4::GuessBand& extraBand(int b)const{return optionalGuessReady?optionalGuess.bands[b]:guess.bands[b];}
+  bool applyOptional(MB4Dynamics& p,unsigned mask){
+    bool failed=false;for(int b=0;b<learnedCount;++b){const auto writes=mb4::extraWrites(extraBand(b),internal||optionalGuessReady,extraPermissions(p));const int ids[]={glueIdx(b),autoMakeupIdx(b),warmthIdx(b)};for(int k=0;k<3;++k)if((mask&(1u<<k))&&writes[k].enabled)failed|=!writeParam(p,ids[k],writes[k].value);}
+    p.SendCurrentParamValuesFromDelegate();before=params(p);knownSettings=before;settingsKnown=true;
+    if(failed){appliedGuess=false;settingsProtected=true;}
+    learnStatus=failed?"Auto effects - check host values":"Auto effects applied - core settings kept";return !failed;
+  }
   void toggleExtra(MB4Dynamics& p,int id){
     observeSettings(p);validateCaptureContext(p);const bool enable=p.GetParam(id)->Value()==0.;
     if(!writeParam(p,id,enable)){learnStatus="Auto option - check host value";return;}
-    if(!enable){learnStatus="Auto option off - current amount kept";return;}
-    if(!p.autoApplyLearn||p.externalSeen||settingsProtected||token||!hasGuess||!appliedGuess||!internal||!sameLayout(p)||!compressionUnchanged(knownSettings,params(p))){learnStatus="Auto option on - used on next learn";return;}
-    const int k=id==AutoGlue?0:id==AutoRecovery?1:2;
-    bool failed=false;for(int b=0;b<learnedCount;++b){const auto& q=guess.bands[b];const auto writes=mb4::extraWrites(q,true,extraPermissions(p));const int ids[]={glueIdx(b),autoMakeupIdx(b),warmthIdx(b)};if(writes[k].enabled)failed|=!writeParam(p,ids[k],writes[k].value);}
-    p.SendCurrentParamValuesFromDelegate();before=params(p);knownSettings=before;if(failed){appliedGuess=false;settingsProtected=true;}learnStatus=failed?"Auto option - check host values":"Auto option applied - core settings kept";
+    const unsigned bit=1u<<(id==AutoGlue?0:id==AutoRecovery?1:2);
+    if(!enable){pendingExtras&=~bit;if(extrasOnly&&!pendingExtras&&token)cancel(p);learnStatus="Auto option off - current amount kept";return;}
+    if(!settingsProtected&&!token&&hasGuess&&appliedGuess&&(internal||optionalGuessReady)&&sameLayout(p)&&compressionUnchanged(knownSettings,params(p))){applyOptional(p,bit);return;}
+    pendingExtras|=bit;learnStatus=token?"Auto effect queued for current analysis":"Auto effect on - play audio to learn";
   }
   void apply(MB4Dynamics& p){if(observeRestore(p)||!validateCaptureContext(p)||!hasGuess)return;if(!sameLayout(p)){hasGuess=false;learnStatus="Band layout changed - relearn";return;}
     int changed=0,failed=0,selected=0,focused=0;auto change=[&](int id,double value){const double old=p.GetParam(id)->Value();if(!writeParam(p,id,value))++failed;if(std::abs(old-p.GetParam(id)->Value())>.00001)++changed;};
     for(int i:mb4::boundaryIndices(learnedCount))if(i>=0)change(i,proposed[i]);
-    for(int b=0;b<learnedCount;++b){const auto& q=guess.bands[b];change(idx(b,Solo),0);if(internal)change(wideIdx(b),q.selected&&q.wide);const auto extras=mb4::extraWrites(q,internal,extraPermissions(p));const int ids[]={glueIdx(b),autoMakeupIdx(b),warmthIdx(b)};for(int k=0;k<3;++k)if(extras[k].enabled)change(ids[k],extras[k].value);if(!q.selected){change(idx(b,Ratio),1);change(idx(b,Detector),internal?mb4::InternalBand:mb4::ExternalBand);change(focusIdx(b,FocusEnable),0);continue;}
+    for(int b=0;b<learnedCount;++b){const auto& q=guess.bands[b];change(idx(b,Solo),0);if(internal)change(wideIdx(b),q.selected&&q.wide);const auto extras=mb4::extraWrites(extraBand(b),internal||optionalGuessReady,extraPermissions(p));const int ids[]={glueIdx(b),autoMakeupIdx(b),warmthIdx(b)};for(int k=0;k<3;++k)if(extras[k].enabled)change(ids[k],extras[k].value);if(!q.selected){change(idx(b,Ratio),1);change(idx(b,Detector),internal?mb4::InternalBand:mb4::ExternalBand);change(focusIdx(b,FocusEnable),0);continue;}
       ++selected;change(idx(b,Threshold),q.threshold);change(idx(b,Ratio),q.ratio);change(idx(b,Attack),q.attack);change(idx(b,Release),q.release);change(idx(b,Knee),q.knee);change(idx(b,Range),q.range);change(idx(b,Detector),q.source);change(idx(b,Mode),0);change(idx(b,Mix),q.source<mb4::ExternalBand?q.mix*100.:100.);change(idx(b,Bypass),0);
       if(q.focus.hz>0){change(focusIdx(b,FocusHz),q.focus.hz);change(focusIdx(b,FocusQ),q.focus.q);change(focusIdx(b,FocusDepth),q.focus.depth);change(widthIdx(b),q.focus.width);change(shapeIdx(b),0);change(focusThresholdIdx(b),q.threshold);change(focusRatioIdx(b),q.ratio);change(focusIdx(b,FocusEnable),1);++focused;}else change(focusIdx(b,FocusEnable),0);}
 
 
-    p.SendCurrentParamValuesFromDelegate();before=params(p);knownSettings=before;settingsKnown=true;appliedGuess=failed==0;if(failed)settingsProtected=true;char t[128];std::snprintf(t,sizeof(t),"Applied %d bands / %d changes / %d focus%s%s",selected,changed,focused,failed?" - check host values":"",p.GetParam(MasterMix)->Value()<1?" - Master Mix is 0":"");learnStatus=t;
+    pendingExtras=0;p.SendCurrentParamValuesFromDelegate();before=params(p);knownSettings=before;settingsKnown=true;appliedGuess=failed==0;if(failed)settingsProtected=true;char t[128];std::snprintf(t,sizeof(t),"Applied %d bands / %d changes / %d focus%s%s",selected,changed,focused,failed?" - check host values":"",p.GetParam(MasterMix)->Value()<1?" - Master Mix is 0":"");learnStatus=t;
   }
-  void sourceChanged(MB4Dynamics& p){captureContextKnown=false;manualPending|=token&&!p.autoApplyLearn;p.learner.cancel();token=0;secondPass=false;hasGuess=false;appliedGuess=false;profile.clear();longProfile.clear();if(longFFT)longFFT->clear();p.learnAttempted=settingsProtected;learnStatus=settingsProtected?"Settings kept - Learn / relearn to change":"Source changed - waiting for audio";}
+  void sourceChanged(MB4Dynamics& p){const bool wasExtras=extrasOnly;extrasOnly=false;optionalGuessReady=false;captureContextKnown=false;manualPending|=token&&!p.autoApplyLearn&&!wasExtras;p.learner.cancel();token=0;secondPass=false;hasGuess=false;appliedGuess=false;profile.clear();longProfile.clear();if(longFFT)longFFT->clear();p.learnAttempted=settingsProtected;learnStatus=settingsProtected?"Settings kept - Learn / relearn to change":"Source changed - waiting for audio";}
   // Capture and cached recommendations belong to one audio context. Check at
   // every consumption site, not only on graph polling (transport can stop
   // between an idle tick and a menu action).
@@ -110,36 +116,45 @@ struct Display {
     if(captureRoute==p.telemetry.routeVersion()&&captureReset==p.telemetry.resetVersion())return true;
     const bool routeChanged=captureRoute!=p.telemetry.routeVersion();
     if(token||routeChanged){
-      const bool edited=settingsProtected||editedDuringLearn||(token&&!compressionUnchanged(before,params(p)));
+      const bool currentEdit=editedDuringLearn||(token&&!compressionUnchanged(before,params(p)));
+      if(extrasOnly&&currentEdit)pendingExtras=0;
+      const bool edited=settingsProtected||currentEdit;
       if(edited)settingsProtected=true;
       sourceChanged(p);
       if(edited){manualPending=false;p.learnAttempted=true;learnStatus="Manual edits retained after audio change";}
     }else{
-      captureContextKnown=false;hasGuess=false;appliedGuess=false;profile.clear();longProfile.clear();if(longFFT)longFFT->clear();
+      captureContextKnown=false;hasGuess=false;appliedGuess=false;optionalGuessReady=false;profile.clear();longProfile.clear();if(longFFT)longFFT->clear();
       learnStatus="Audio reset - previous settings kept";
     }
     return false;
   }
-  void updateLearn(MB4Dynamics& p){observeSettings(p);if(!validateCaptureContext(p))return;if(!token){if(hasGuess&&!appliedGuess&&!sameLayout(p)){hasGuess=false;learnStatus="Band layout changed - relearn";}if(!settingsProtected&&(p.autoApplyLearn||manualPending)&&!p.learnAttempted&&live&&std::max(meters[0],meters[1])>mb4::amp(-75)&&(!p.externalSeen||sideSignal()))start(p,false);return;}
+  void updateLearn(MB4Dynamics& p){observeSettings(p);if(!validateCaptureContext(p))return;if(!token){if(hasGuess&&!appliedGuess&&!sameLayout(p)){hasGuess=false;learnStatus="Band layout changed - relearn";}if(live&&std::max(meters[0],meters[1])>mb4::amp(-75)){if(!settingsProtected&&(p.autoApplyLearn||manualPending)&&!p.learnAttempted&&(!p.externalSeen||sideSignal()))start(p,false);else if(pendingExtras)start(p,false,true);}return;}
     const auto current=params(p);editedDuringLearn|=!compressionUnchanged(before,current);if(!sameLayout(p)){cancel(p);hasGuess=false;learnStatus="Band layout changed - relearn";return;}
     mb4::LearnData result;if(p.learner.take(result)&&result.token==token){if(!validateCaptureContext(p))return;const bool useLong=(!secondPass||internal)&&longProfile.frames>=3;const auto* signalSpectrum=useLong&&longProfile.rate>0.&&longProfile.frames*double(longProfile.fftSize())>=longProfile.rate?&longProfile:&profile;if(internal)guess=mb4::recommendDetectorAwareInternal(result,learnedCount,p.strength,signalSpectrum,proposed);if(useLong)profile=std::move(longProfile);if(!internal)guess=mb4::recommend(result,&profile,proposed,learnedCount);if(!internal)mb4::adjustStrength(guess,p.strength);hasGuess=guess.status==mb4::GuessStatus::Ready;
       if(!validateCaptureContext(p))return;
       p.learner.cancel();token=0;
+      if(extrasOnly){
+        extrasOnly=false;const unsigned mask=pendingExtras;pendingExtras=0;
+        if(hasGuess&&!editedDuringLearn&&compressionUnchanged(before,params(p)))applyOptional(p,mask);
+        else learnStatus=hasGuess?"Manual edits kept - re-enable auto effect to learn":"Not enough main audio for auto effects";
+        hasGuess=false;appliedGuess=false;optionalGuessReady=false;return;
+      }
       if(!hasGuess){if(p.autoApplyLearn&&!editedDuringLearn&&guess.status==mb4::GuessStatus::NoSignal)p.learnAttempted=false;learnStatus=guess.status==mb4::GuessStatus::NoSignal?"Not enough audio - relearn":"No useful spectral overlap";return;}
       if(!validateCaptureContext(p))return;
       if(!secondPass){auto candidate=mb4::proposeCross(profile,guess,proposed,learnedCount);if(!internal){focusPlan=mb4::planFocus(profile,guess,candidate,learnedCount);mb4::adjustFocusStrength(focusPlan,p.strength);}bool any=false;for(auto& f:focusPlan)any|=f.hz>0;if(candidate!=proposed||any){proposed=candidate;secondPass=true;hasGuess=false;if(internal){for(int i=0;i<4;++i)if(!p.telemetry.popNext(frame))break;profile.clear();longProfile.clear();if(longFFT)longFFT->clear();}token=p.learner.start(proposed,focusPlan,internal);learnStatus="Learning: calibrating crossovers / focus";return;}}
       if(secondPass&&!internal)mb4::calibrateFocus(guess,result,focusPlan,learnedCount);
+      if(!internal){optionalGuess=mb4::recommendMainExtras(result,learnedCount,p.strength,&profile,proposed);optionalGuessReady=optionalGuess.status==mb4::GuessStatus::Ready;}
       observeSettings(p);if(!validateCaptureContext(p)||!hasGuess)return;
       editedDuringLearn|=!compressionUnchanged(before,params(p));
-      if(p.autoApplyLearn&&!settingsProtected&&!editedDuringLearn&&(internal||mask))apply(p);else learnStatus=editedDuringLearn?"Manual compression edits kept - guess ready": "Guess ready - Settings > Apply recommendation";
-    }else{char t[96];std::snprintf(t,sizeof(t),"Learning %s: %d%%",secondPass?"crossovers / focus":internal?"main audio dynamics":"sidechain peaks",p.learner.percent());learnStatus=t;}}
+      if(p.autoApplyLearn&&!settingsProtected&&!editedDuringLearn&&(internal||mask))apply(p);else if(pendingExtras&&!editedDuringLearn&&sameLayout(p)){const auto requested=pendingExtras;pendingExtras=0;if(internal||optionalGuessReady)applyOptional(p,requested);else pendingExtras=requested;}else {if(editedDuringLearn)pendingExtras=0;learnStatus=editedDuringLearn?"Manual compression edits kept - guess ready": "Guess ready - Settings > Apply recommendation";}
+    }else{char t[96];std::snprintf(t,sizeof(t),"Learning %s: %d%%",extrasOnly?"optional effects":secondPass?"crossovers / focus":internal?"main audio dynamics":"sidechain peaks",p.learner.percent());learnStatus=t;}}
   void poll(MB4Dynamics& p){auto& t=p.telemetry;auto now=Clock::now();auto s=t.meters(meters);if(s!=seq){seq=s;last=now;live=true;}if(now-last>std::chrono::milliseconds(500)){meters.fill(0);live=false;}
     validateCaptureContext(p);duplicate=t.duplicateSide();spectralGains=t.spectralGains();internalCenters=t.internalCenters();glueGains=t.glueGains();makeupGains=t.makeupGains();
     if(!t.transportRunning()){live=false;valid=false;mask=0;meters.fill(0);spec.fill(-120);sideSpec.fill(-120);outputSpec.fill(-120);for(int n=0;n<4&&t.popNext(frame);++n){}return;}
     mask=live?t.sideChannels():0;
     const unsigned route=t.routeVersion(), epoch=t.resetVersion();if(epoch!=resetSeen){resetSeen=epoch;valid=false;spec.fill(-120);sideSpec.fill(-120);outputSpec.fill(-120);if(longFFT)longFFT->clear();}
     if(p.sourceWatch.observeRoute(route)){p.externalSeen=false;sourceChanged(p);}
-    if(live&&sideSignal()&&!p.externalSeen){p.externalSeen=true;if(p.autoApplyLearn||token)sourceChanged(p);}
+    if(live&&sideSignal()&&!p.externalSeen){p.externalSeen=true;if((p.autoApplyLearn||token)&&!extrasOnly)sourceChanged(p);}
     for(int n=0;n<4&&t.popNext(frame);++n){if(frame.routeGeneration!=route||frame.resetGeneration!=epoch)continue;if(!attached&&!(mask&&(p.autoApplyLearn||token))&&!(token&&internal))continue;auto next=fft.analyze(frame);std::array<float,mb4::Bins> side{};if(mask)side=fft.analyze(frame,true);else side.fill(-160);if(p.autoApplyLearn&&mask&&p.sourceWatch.observeSpectrum(side,frame.rate)&&!token)sourceChanged(p);if(token&&(!secondPass||internal)){profile.add(next,internal?next:side,frame.rate);if(longFFT&&longFFT->append(frame,internal)){auto main=longFFT->main();if(internal)longProfile.add(main,main,frame.rate);else longProfile.add(main,longFFT->side(),frame.rate);} }spec=next;sideSpec=side;if(attached)outputSpec=fft.analyzeOutput(frame);rate=frame.rate;valid=true;lastSpectrum=now;}
     if(!mask)sideSpec.fill(-120);
     if(now-lastSpectrum>std::chrono::milliseconds(500)){spec.fill(-120);sideSpec.fill(-120);outputSpec.fill(-120);valid=false;}
@@ -188,12 +203,12 @@ public:
   void Draw(IGraphics& g) override {
     const int count=countOf(plug);const auto boundaries=mb4::boundaryIndices(count);const auto cross=crossOf(plug);g.FillRect(tub,mRECT);float a=mRECT.L;
     std::array<double,4> target{};std::array<mb4::Band,4> bands{};
-    for(int j=0;j<count;++j){float b=j==count-1?mRECT.R:px(cross[boundaries[j]]);bands[j]=bandOf(plug,j);const auto& q=bands[j];target[j]=mb4::previewReduction(mb4::db(d.meters[10+j]),q,plug.GetParam(MasterMix)->Value()/100.);if(!d.live||mb4::spectralActive(q))target[j]=0;
+    for(int j=0;j<count;++j){float b=j==count-1?mRECT.R:px(cross[boundaries[j]]);bands[j]=bandOf(plug,j);const auto& q=bands[j];target[j]=mb4::previewReduction(mb4::db(d.meters[10+j]),q,plug.GetParam(MasterMix)->Value()/100.);if(!d.live||mb4::spectralActive(q))target[j]=0;else if(!q.bypass)target[j]+=mb4::db(1.+q.mix*plug.GetParam(MasterMix)->Value()/100.*(mb4::amp(d.glueGains[j])-1.));
       const bool ext=q.source>=mb4::ExternalBand;float y=ext?sy(q.threshold):py(q.threshold);line(g,ext?scColor:colors[j],a,y,b,y,1.5f);if(d.live){const double detectorDb=mb4::db(d.meters[10+j]);float dy=ext?sy(detectorDb):py(detectorDb);g.FillCircle(ext?scColor:colors[j],(a+b)*.5f,dy,3.5f);}
       a=b;}
     for(int db:{-120,-90,-60,-30,0}){line(g,tubGrid,mRECT.L,py(db),mRECT.R,py(db));char t[16];std::snprintf(t,sizeof(t),"%d dB",db);if(py(db)>mRECT.T+56)label(g,IRECT(mRECT.R-49,py(db)-13,mRECT.R-3,py(db)+2),t,10,muted);if(d.mask&&d.showSide&&sy(db)>mRECT.T+56)label(g,IRECT(mRECT.L+3,sy(db)-6,mRECT.L+46,sy(db)+8),t,10,scColor);}
     for(int hz:{20,50,100,200,500,1000,2000,5000,10000,20000}){float x=px(hz);if(hz==100||hz==1000||hz==10000)line(g,tubGrid,x,mRECT.T+18,x,mRECT.B-24);}
-    auto response=[&](double f){const int b=mb4::bandAt(f,cross,count);double v=target[b];if(d.live&&mb4::spectralActive(bands[b])){double local=bands[b].source==mb4::InternalBand?d.glueGains[b]:0.;for(int i=0;i<mb4::spectralCells;++i){const double hz=mb4::spectralHz(i);if(mb4::bandAt(hz,cross,count)==b)local+=mb4::spectralResponse(f,bands[b].source==mb4::InternalBand&&d.internalCenters[i]>0?d.internalCenters[i]:hz,d.spectralGains[i],d.rate,bands[b].source==mb4::InternalBand);}const auto& q=bands[b];if(!q.bypass)v+=mb4::db(1.+q.mix*plug.GetParam(MasterMix)->Value()/100.*(mb4::amp(local)-1.));}if(d.live)for(int j=0;j<count;++j)if(bands[j].focus)v+=mb4::shapedFocusResponse(f,center(j),bands[j].focusQ,bands[j].focusWidth,-d.meters[14+j],d.rate,bands[j].focusFlat);return v;};
+    auto response=[&](double f){const int b=mb4::bandAt(f,cross,count);double v=target[b];if(d.live&&mb4::spectralActive(bands[b])){double local=d.glueGains[b];for(int i=0;i<mb4::spectralCells;++i){const double hz=mb4::spectralHz(i);if(mb4::bandAt(hz,cross,count)==b)local+=mb4::spectralResponse(f,bands[b].source==mb4::InternalBand&&d.internalCenters[i]>0?d.internalCenters[i]:hz,d.spectralGains[i],d.rate,bands[b].source==mb4::InternalBand);}const auto& q=bands[b];if(!q.bypass)v+=mb4::db(1.+q.mix*plug.GetParam(MasterMix)->Value()/100.*(mb4::amp(local)-1.));}if(d.live)for(int j=0;j<count;++j)if(bands[j].focus)v+=mb4::shapedFocusResponse(f,center(j),bands[j].focusQ,bands[j].focusWidth,-d.meters[14+j],d.rate,bands[j].focusFlat);return v;};
     auto now=Display::Clock::now();float dt=std::chrono::duration<float>(now-lastDuck).count();lastDuck=now;
     bubbles.advance(d.valid&&d.live,dt);
     // Measured input and output traces remain exact; foam is decorative.
@@ -341,10 +356,10 @@ public:
     menu.AddItem(new IPopupMenu::Item("Animated ducks",d.showDucks?IPopupMenu::Item::kChecked:0,307),-1);
     menu.AddItem(new IPopupMenu::Item(d.showSide?"Hide sidechain spectrum":"Show sidechain spectrum",0,301),-1);
     menu.AddItem(new IPopupMenu::Item("Sidechain track: choose in DAW routing",IPopupMenu::Item::kDisabled),-1);
-    auto* glueMenu=new IPopupMenu();for(int b=0;b<countOf(p);++b){auto* choices=new IPopupMenu();char title[64];std::snprintf(title,sizeof(title),"Band %d (%.1f dB max%s)",b+1,p.GetParam(glueIdx(b))->Value(),bandOf(p,b).source==mb4::InternalBand&&bandOf(p,b).spectral?"":" / inactive");for(int j=0;j<=6;++j){char t[32];if(j)std::snprintf(t,sizeof(t),"%.1f dB",j*.5);else std::snprintf(t,sizeof(t),"Off");choices->AddItem(new IPopupMenu::Item(t,std::abs(p.GetParam(glueIdx(b))->Value()-j*.5)<.01?IPopupMenu::Item::kChecked:0,900+b*10+j),-1);}glueMenu->AddItem(new IPopupMenu::Item(title,choices),-1);}menu.AddItem(new IPopupMenu::Item("Internal glue (Peaks mode)",glueMenu),-1);
-    auto* makeupMenu=new IPopupMenu();for(int b=0;b<countOf(p);++b){auto* choices=new IPopupMenu();char title[80];const bool ext=p.GetParam(idx(b,Detector))->Value()>=mb4::ExternalBand;std::snprintf(title,sizeof(title),"Band %d (%s%+.1f dB)",b+1,ext?"external / ":"",d.live?d.makeupGains[b]:0.);for(int j=0;j<=4;++j){char t[32];if(j)std::snprintf(t,sizeof(t),"%d%% recovery",j*25);else std::snprintf(t,sizeof(t),"Off");choices->AddItem(new IPopupMenu::Item(t,std::abs(p.GetParam(autoMakeupIdx(b))->Value()-j*25)<.01?IPopupMenu::Item::kChecked:0,940+b*10+j),-1);}makeupMenu->AddItem(new IPopupMenu::Item(title,choices),-1);}menu.AddItem(new IPopupMenu::Item("Auto makeup (internal)",makeupMenu),-1);
-    auto* warmthMenu=new IPopupMenu();for(int b=0;b<countOf(p);++b){auto* choices=new IPopupMenu();char title[80];const bool ext=p.GetParam(idx(b,Detector))->Value()>=mb4::ExternalBand;std::snprintf(title,sizeof(title),"Band %d (%.0f%%%s)",b+1,p.GetParam(warmthIdx(b))->Value(),ext?" / inactive":"");for(int j=0;j<=4;++j){char t[32];if(j)std::snprintf(t,sizeof(t),"%d%%",j*25);else std::snprintf(t,sizeof(t),"Off");choices->AddItem(new IPopupMenu::Item(t,std::abs(p.GetParam(warmthIdx(b))->Value()-j*25)<.01?IPopupMenu::Item::kChecked:0,980+b*10+j),-1);}warmthMenu->AddItem(new IPopupMenu::Item(title,choices),-1);}menu.AddItem(new IPopupMenu::Item("Warmth (internal)",warmthMenu),-1);
-    auto* extras=new IPopupMenu();const char* extraNames[]={"Volume recovery","Glue compression","Saturation / warmth"};const int extraIds[]={AutoRecovery,AutoGlue,AutoWarmth};for(int k=0;k<3;++k)extras->AddItem(new IPopupMenu::Item(extraNames[k],p.GetParam(extraIds[k])->Value()!=0.?IPopupMenu::Item::kChecked:0,1020+k),-1);extras->AddItem(new IPopupMenu::Item("Checked: learn on next internal analysis",IPopupMenu::Item::kDisabled),-1);menu.AddItem(new IPopupMenu::Item("Automatic compression settings",extras),-1);
+    auto* glueMenu=new IPopupMenu();for(int b=0;b<countOf(p);++b){auto* choices=new IPopupMenu();char title[64];std::snprintf(title,sizeof(title),"Band %d (%.1f dB max / %.1f active)",b+1,p.GetParam(glueIdx(b))->Value(),d.live?-d.glueGains[b]:0.);for(int j=0;j<=6;++j){char t[32];if(j)std::snprintf(t,sizeof(t),"%.1f dB",j*.5);else std::snprintf(t,sizeof(t),"Off");choices->AddItem(new IPopupMenu::Item(t,std::abs(p.GetParam(glueIdx(b))->Value()-j*.5)<.01?IPopupMenu::Item::kChecked:0,900+b*10+j),-1);}glueMenu->AddItem(new IPopupMenu::Item(title,choices),-1);}menu.AddItem(new IPopupMenu::Item("Glue compression",glueMenu),-1);
+    auto* makeupMenu=new IPopupMenu();for(int b=0;b<countOf(p);++b){auto* choices=new IPopupMenu();char title[80];const bool ext=p.GetParam(idx(b,Detector))->Value()>=mb4::ExternalBand;std::snprintf(title,sizeof(title),"Band %d (%s%+.1f dB)",b+1,ext?"external / ":"",d.live?d.makeupGains[b]:0.);for(int j=0;j<=4;++j){char t[32];if(j)std::snprintf(t,sizeof(t),"%d%% recovery",j*25);else std::snprintf(t,sizeof(t),"Off");choices->AddItem(new IPopupMenu::Item(t,std::abs(p.GetParam(autoMakeupIdx(b))->Value()-j*25)<.01?IPopupMenu::Item::kChecked:0,940+b*10+j),-1);}makeupMenu->AddItem(new IPopupMenu::Item(title,choices),-1);}menu.AddItem(new IPopupMenu::Item("Volume recovery",makeupMenu),-1);
+    auto* warmthMenu=new IPopupMenu();for(int b=0;b<countOf(p);++b){auto* choices=new IPopupMenu();char title[80];const bool ext=p.GetParam(idx(b,Detector))->Value()>=mb4::ExternalBand;std::snprintf(title,sizeof(title),"Band %d (%.0f%%%s)",b+1,p.GetParam(warmthIdx(b))->Value(),"");for(int j=0;j<=4;++j){char t[32];if(j)std::snprintf(t,sizeof(t),"%d%%",j*25);else std::snprintf(t,sizeof(t),"Off");choices->AddItem(new IPopupMenu::Item(t,std::abs(p.GetParam(warmthIdx(b))->Value()-j*25)<.01?IPopupMenu::Item::kChecked:0,980+b*10+j),-1);}warmthMenu->AddItem(new IPopupMenu::Item(title,choices),-1);}menu.AddItem(new IPopupMenu::Item("Saturation / warmth",warmthMenu),-1);
+    auto* extras=new IPopupMenu();const char* extraNames[]={"Volume recovery","Glue compression","Saturation / warmth"};const int extraIds[]={AutoRecovery,AutoGlue,AutoWarmth};for(int k=0;k<3;++k)extras->AddItem(new IPopupMenu::Item(extraNames[k],p.GetParam(extraIds[k])->Value()!=0.?IPopupMenu::Item::kChecked:0,1020+k),-1);extras->AddItem(new IPopupMenu::Item("Checked: learns from playing audio",IPopupMenu::Item::kDisabled),-1);menu.AddItem(new IPopupMenu::Item("Automatic compression settings",extras),-1);
     menu.AddItem(new IPopupMenu::Item("Auto Apply learned settings",p.autoApplyLearn?IPopupMenu::Item::kChecked:0,302),-1);
     menu.AddItem(new IPopupMenu::Item("Learn / relearn compression",0,303),-1);
     menu.AddItem(new IPopupMenu::Item("Apply recommendation",d.hasGuess?0:IPopupMenu::Item::kDisabled,304),-1);
