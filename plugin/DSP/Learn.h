@@ -7,7 +7,7 @@ namespace mb4 {
 // 20 ms non-overlapping windows. 8 seconds of processed audio, no FFT or
 // allocations on the audio thread. Statistics use the actual detector filters.
 constexpr int LearnWindows=400;
-struct LearnWindow { Quad main{},side{},peak{},focusPeak{}; double mainPeak=0,sidePeak=0; Quad narrowPeak{}; bool narrowMeasured=false; };
+struct LearnWindow { Quad main{},side{},peak{},focusPeak{}; double mainPeak=0,sidePeak=0; Quad narrowPeak{},mainBandPeak{}; bool narrowMeasured=false,mainPeakMeasured=false; };
 struct LearnData { unsigned token=0; bool disconnected=false; std::array<LearnWindow,LearnWindows> windows{}; };
 struct FocusGuess { double hz=0,q=3,depth=6,width=0; bool broadBass=false,combined=false,moving=false; };
 using FocusPlan=std::array<FocusGuess,4>;
@@ -49,7 +49,7 @@ public:
     return true;
   }
   bool capturing()const{return active!=0&&!finished&&request.load(std::memory_order_relaxed)==active;} // audio-thread only, after successful beginBlock
-  void push(const AnalysisSample& s){if(!capturing())return;for(int i=0;i<4;++i){window.main[i]+=s.mainPower[i];window.side[i]+=s.sidePower[i];window.peak[i]=std::max(window.peak[i],s.sidePeak[i]);window.focusPeak[i]=std::max(window.focusPeak[i],s.focusPeak[i]);}if(s.narrowMeasured){window.narrowMeasured=true;for(int i=0;i<4;++i)window.narrowPeak[i]=std::max(window.narrowPeak[i],s.narrowPeak[i]);}window.mainPeak=std::max(window.mainPeak,s.mainPeak);window.sidePeak=std::max(window.sidePeak,s.fullSidePeak);
+  void push(const AnalysisSample& s){if(!capturing())return;for(int i=0;i<4;++i){window.main[i]+=s.mainPower[i];window.side[i]+=s.sidePower[i];window.peak[i]=std::max(window.peak[i],s.sidePeak[i]);window.focusPeak[i]=std::max(window.focusPeak[i],s.focusPeak[i]);if(s.mainPeakMeasured)window.mainBandPeak[i]=std::max(window.mainBandPeak[i],s.mainBandPeak[i]);}window.mainPeakMeasured|=s.mainPeakMeasured;if(s.narrowMeasured){window.narrowMeasured=true;for(int i=0;i<4;++i)window.narrowPeak[i]=std::max(window.narrowPeak[i],s.narrowPeak[i]);}window.mainPeak=std::max(window.mainPeak,s.mainPeak);window.sidePeak=std::max(window.sidePeak,s.fullSidePeak);
     if(++frames==windowSize){for(int i=0;i<4;++i){window.main[i]/=frames;window.side[i]/=frames;}capture.windows[pos++]=window;window={};frames=0;progress.store(unsigned(pos),std::memory_order_relaxed);if(pos==LearnWindows){finished=true;if(!ready.load(std::memory_order_acquire)){mailbox=capture;published=true;ready.store(true,std::memory_order_release);}}}
   }
   bool take(LearnData& out){if(!ready.load(std::memory_order_acquire))return false;out=mailbox;ready.store(false,std::memory_order_release);return true;}
@@ -443,8 +443,8 @@ inline Guess recommendInternal(const LearnData& d,int count,Strength strength,co
     q.autoMakeup=.75; // recover most, not all, measured ordinary energy loss
     // Conservative, optional coloration: loud material needs less drive because
     // the saturation stage is already level dependent. Preserve sharp attacks.
-    constexpr std::array<double,4> saturation{.18,.25,.32,.40};
-    q.warmth=std::clamp(saturation[mode]*(p.transient?.65:1.)*std::clamp((-p.peak+3.)/15.,.55,1.),.05,.40);
+    constexpr std::array<double,4> saturation{.32,.45,.58,.70};
+    q.warmth=std::clamp(saturation[mode]*(p.transient?.65:1.)*std::clamp((-p.peak+3.)/15.,.55,1.),.05,.70);
     q.threshold=internalThreshold(q.peak,desired,q.ratio,q.knee,q.range);
     // Let drum-like hits breathe. More aggressive modes have progressively
     // faster attacks, but never the previous automatic 3 ms default.
@@ -506,13 +506,22 @@ inline Guess recommendDetectorAwareInternal(const LearnData& d,int count,Strengt
     const double old=q.threshold;q.threshold=std::clamp(old+delta,minThreshold,0.);q.detectorCorrection=q.threshold-old;
   }return g;
 }
+// External learning's existing peak array belongs to the auxiliary detector.
+// Optional coloration/glue/recovery must be characterized from main audio.
+// Reuse the measured main-band peaks, not the sidechain level. Legacy/synthetic
+// captures without that measurement have only a conservative RMS proxy.
+inline Guess recommendMainExtras(LearnData& d,int count,Strength strength,const PeakProfile* spectrum,const std::array<double,3>& cross){
+  // This result is no longer needed by the external core recommender.
+  for(auto& w:d.windows)for(int b=0;b<4;++b)w.peak[b]=w.mainPeakMeasured?w.mainBandPeak[b]:std::sqrt(std::max(0.,w.main[b]));
+  return recommendProfiledInternal(d,count,strength,spectrum,cross);
+}
 // Optional learn permissions are independent of the live DSP values. A false
-// permission never writes a value, including zero. External values remain dormant.
+// permission never writes a value, including zero. External recommendations use a separate main-audio proposal.
 struct ExtraPermissions { bool glue=false,recovery=false,warmth=false; };
 struct ExtraWrite { bool enabled=false; double value=0.; };
 inline std::array<ExtraWrite,3> extraWrites(const GuessBand& q,bool internal,ExtraPermissions p){
   if(!internal || (q.selected && q.source>=ExternalBand))return {};
-  return {{{p.glue&&!q.wide,q.selected&&q.source==InternalBand?q.glue:0.},
+  return {{{p.glue,q.selected&&q.source==InternalBand?q.glue:0.},
            {p.recovery,q.selected?q.autoMakeup*100.:0.},
            {p.warmth,q.selected?q.warmth*100.:0.}}};
 }
