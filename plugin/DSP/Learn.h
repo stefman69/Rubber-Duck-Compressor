@@ -366,9 +366,9 @@ inline InternalDynamicsProfile internalDynamics(const LearnData& d,int band){
   p.crest=quantile(crests,nc,.80);
   // Require repeated, reasonably consistent intervals, not a BPM guess from
   // one isolated transient or a pause between unrelated musical phrases.
-  if(ni>=3){const double med=quantile(intervals,ni,.5);int near=0;
-    for(int i=0;i<ni;++i)near+=std::abs(intervals[i]-med)<=med*.25;
-    if(near>=3&&near*3>=ni*2)p.intervalMs=med;
+  if(ni>=3){const double med=quantile(intervals,ni,.5);int matchingIntervals=0;
+    for(int i=0;i<ni;++i)matchingIntervals+=std::abs(intervals[i]-med)<=med*.25;
+    if(matchingIntervals>=3&&matchingIntervals*3>=ni*2)p.intervalMs=med;
   }
   p.transient=p.crest>=8.||p.peak-p.body>=8.||p.intervalMs>0.;
   return p;
