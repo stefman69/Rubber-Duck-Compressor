@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build a native VST3 using a dedicated dependency checkout (Python 3.8+)."""
-import argparse, os, platform, shutil, subprocess, sys, traceback, threading, time, hashlib, re
+import argparse, os, platform, shutil, subprocess, sys, traceback, threading, time, hashlib, re, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 LOG = None
@@ -80,6 +80,90 @@ def verify_sdk(root):
         raise RuntimeError('VST3 SDK headers missing')
     return '; '.join(found)
 
+def sdk_placeholder(sdk, framework):
+    """Return the bytes of the original tracked README, or None for an empty path.
+
+    Never accept an arbitrary pre-existing SDK as the upstream placeholder.
+    Git may materialize the tracked text with CRLF on Windows.
+    """
+    if sdk.is_symlink():
+        raise RuntimeError('Refusing symlink SDK directory: '+str(sdk))
+    if not sdk.exists():
+        return None
+    if not sdk.is_dir():
+        raise RuntimeError('SDK path is not a directory: '+str(sdk))
+    entries=list(sdk.iterdir())
+    if not entries:
+        return None
+    if len(entries)==1 and entries[0].name=='README.md' and entries[0].is_file() and not entries[0].is_symlink():
+        relative=(sdk/'README.md').relative_to(framework).as_posix()
+        try:
+            original=subprocess.check_output(['git','show','HEAD:'+relative],cwd=framework,stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            data=entries[0].read_bytes()
+            if data.replace(b'\r\n',b'\n')==original.replace(b'\r\n',b'\n'):
+                return data
+    raise RuntimeError('Unverified SDK directory exists; move it aside within this build folder and rerun: '+str(sdk))
+
+
+def prepare_sdk(framework):
+    sdk=framework/'Dependencies'/'IPlug'/'VST3_SDK'
+    if sdk.is_symlink():
+        raise RuntimeError('Refusing symlink SDK directory: '+str(sdk))
+    if not (sdk/'.git').exists():
+        # iPlug2 ships this directory with a tracked README placeholder.
+        # Build the complete pinned checkout separately so a failed fetch
+        # cannot destroy the placeholder or leave a half-initialized SDK.
+        original=sdk_placeholder(sdk,framework)
+        sdk.parent.mkdir(parents=True,exist_ok=True)
+        if original is not None:
+            note('Recognized original iPlug2 VST3 SDK README placeholder')
+        with tempfile.TemporaryDirectory(prefix='VST3_SDK.fetch-',dir=sdk.parent) as temp:
+            staged=Path(temp)/'checkout'
+            staged.mkdir()
+            run('git','init',cwd=staged)
+            run('git','remote','add','origin','https://github.com/steinbergmedia/vst3sdk.git',cwd=staged)
+            run('git','fetch','--depth','1','origin',DEFAULT_VST3_SDK_REVISION,cwd=staged)
+            run('git','checkout','--detach','FETCH_HEAD',cwd=staged)
+            if checked_git_head(staged)!=DEFAULT_VST3_SDK_REVISION:
+                raise RuntimeError('Unexpected fetched VST3 SDK revision')
+            run('git','submodule','update','--init','--depth','1','--',*SDK_SUBMODULES,cwd=staged)
+            verify_sdk(staged)
+            # Rename the original directory aside only after verification.
+            # If installing the staged checkout fails, restore it verbatim.
+            if sdk_placeholder(sdk,framework)!=original:
+                raise RuntimeError('SDK placeholder changed while fetching')
+            backup=Path(temp)/'original'
+            had_directory=sdk.exists()
+            if had_directory:
+                sdk.rename(backup)
+            try:
+                staged.rename(sdk)
+                verify_sdk(sdk)
+            except BaseException:
+                if not staged.exists() and sdk.exists():
+                    sdk.rename(staged)
+                if had_directory:
+                    backup.rename(sdk)
+                raise
+    # Reuse only the exact pinned independent checkout. Reject mismatched
+    # initialized submodules rather than silently rewriting their revisions.
+    sdk_commit=checked_git_head(sdk)
+    if sdk_commit!=DEFAULT_VST3_SDK_REVISION:
+        raise RuntimeError('VST3 SDK revision mismatch: '+sdk_commit+' != '+DEFAULT_VST3_SDK_REVISION)
+    missing=[]
+    for name,expected in SDK_SUBMODULES.items():
+        if not (sdk/name/'.git').exists():
+            missing.append(name)
+        elif checked_git_head(sdk/name)!=expected:
+            raise RuntimeError('SDK submodule revision mismatch: '+name)
+    if missing:
+        run('git','submodule','update','--init','--depth','1','--',*missing,cwd=sdk)
+    sdk_submodules=verify_sdk(sdk)
+    return sdk_commit,sdk_submodules
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--revision', help='Override the known-good iPlug2 commit (existing checkout must match)')
@@ -132,23 +216,7 @@ def main():
         raise RuntimeError('Dedicated iPlug2 checkout differs from requested revision: '+actual_commit+' != '+expected_commit)
     note('iPlug2 commit: '+actual_commit)
     if not (framework/'iPlug2.cmake').is_file(): raise RuntimeError('Current CMake-enabled iPlug2 checkout required.')
-    sdk=framework/'Dependencies'/'IPlug'/'VST3_SDK'
-    # The upstream downloader strips .git and follows master. Keep the
-    # independent SDK checkout intact and validate it against fixed gitlinks.
-    if not (sdk/'.git').exists():
-        if sdk.exists() and any(sdk.iterdir()):
-            raise RuntimeError('Unverified SDK directory exists; move it aside within this build folder and rerun: '+str(sdk))
-        sdk.mkdir(parents=True,exist_ok=True)
-        run('git','init',cwd=sdk)
-        run('git','remote','add','origin','https://github.com/steinbergmedia/vst3sdk.git',cwd=sdk)
-        run('git','fetch','--depth','1','origin',DEFAULT_VST3_SDK_REVISION,cwd=sdk)
-        run('git','checkout','--detach','FETCH_HEAD',cwd=sdk)
-    sdk_commit=checked_git_head(sdk)
-    if sdk_commit!=DEFAULT_VST3_SDK_REVISION:
-        raise RuntimeError('VST3 SDK revision mismatch: '+sdk_commit+' != '+DEFAULT_VST3_SDK_REVISION)
-    if not all((sdk/name/'.git').exists() for name in SDK_SUBMODULES):
-        run('git','submodule','update','--init','--depth','1','--',*SDK_SUBMODULES,cwd=sdk)
-    sdk_submodules=verify_sdk(sdk)
+    sdk_commit,sdk_submodules=prepare_sdk(framework)
     note('VST3 SDK commit: '+sdk_commit)
     note('VST3 SDK submodules: '+sdk_submodules)
     if win: run(sys.executable,ROOT/'Tools'/'PatchMouse.py',framework)
