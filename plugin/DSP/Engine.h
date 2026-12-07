@@ -128,7 +128,12 @@ struct FlatFocus {
   double tick(int ch,double x){for(int i=0;i<flatOrder;++i)x=states[ch][i].tick(x,c[i]);return x;}
 };
 struct Band { double threshold=-18,ratio=1,attack=10,release=100,knee=6,makeup=0,range=24,mix=1; int source=InternalBand; bool rms=false,bypass=false,solo=false; bool spectral=false; double glue=0., autoMakeup=0., warmth=0.; bool focus=false,focusFlat=false; double focusHz=1000,focusQ=2,focusDepth=12,focusWidth=0,focusThreshold=defaultFocusThreshold,focusRatio=defaultFocusRatio; };
-inline double glueBudget(const Band& b){return b.spectral&&b.source==InternalBand&&b.ratio>1.?std::min(std::clamp(b.glue,0.,3.),std::max(0.,b.range)*.5):0.;}
+// Preserve the original 0..3 host parameter and gentle learned region.
+// The top third opens a substantially stronger, adaptive manual compressor.
+inline double glueUpper(double x){return std::clamp(x-2.,0.,1.);}
+inline double glueLimit(double x){return std::clamp(x,0.,3.)+9.*glueUpper(x);}
+inline double glueBudget(const Band& b){return b.spectral&&b.source==InternalBand&&b.ratio>1.?std::min(glueLimit(b.glue),std::max(0.,b.range)*.5):0.;}
+inline double glueAdaptiveThreshold(double power){return std::clamp(10.*std::log10(std::max(power,1e-24))-10.,-85.,-20.);}
 struct Settings { std::array<double,3> cross{120,800,4000}; std::array<Band,4> band{}; double output=0, masterMix=1; int audition=-1,count=4; };
 // Internal compression uses a short recovery after isolated hits and a
 // slower recovery after sustained gain reduction. All coefficients are
@@ -153,9 +158,9 @@ struct RecoveryTiming {
 // Amount is a fraction of measured dB loss; cap protects headroom.
 struct AutoMakeupState {
   double input=0.,processed=0.,sumIn=0.,sumOut=0.,gain=1.,target=1.;
-  double average=0.,rise=0.,fall=0.; int samples=0,window=1,activeWindows=0;
-  void prepare(double rate){window=std::max(1,int(rate*.020));average=pole(650.,rate/window);rise=pole(250.,rate);fall=pole(35.,rate);}
-  void clearMeasurement(){input=processed=sumIn=sumOut=0.;samples=activeWindows=0;target=1.;}
+  double average=0.,rise=0.,fall=0.,manualRise=0.,manualFall=0.,manualLoss=0.; int samples=0,window=1,activeWindows=0;
+  void prepare(double rate){window=std::max(1,int(rate*.020));average=pole(650.,rate/window);rise=pole(250.,rate);fall=pole(35.,rate);manualRise=pole(65.,rate);manualFall=pole(280.,rate);}
+  void clearMeasurement(){input=processed=sumIn=sumOut=manualLoss=0.;samples=activeWindows=0;target=1.;}
   double tick(double dryL,double dryR,double wetL,double wetR,double manual,double amount,bool enabled,double maxDb=6.){
     if(!enabled){if(samples||activeWindows||target!=1.)clearMeasurement();gain=1.+fall*(gain-1.);if(gain<1.0000001)gain=1.;return gain;}
     const double trim=amp(-manual);wetL*=trim;wetR*=trim;
@@ -163,13 +168,20 @@ struct AutoMakeupState {
     if(++samples>=window){
       const double a=sumIn/samples,b=sumOut/samples;samples=0;sumIn=sumOut=0.;
       // Keep the estimate through rests. Ignore below -65 dBFS windows.
-      if(a>3.162277660168379e-7&&std::isfinite(a)&&std::isfinite(b)){
+      const double upper=std::clamp((amount-.75)*4.,0.,1.);
+      if(a>(upper>0.?3.162277660168379e-9:3.162277660168379e-7)&&std::isfinite(a)&&std::isfinite(b)){
         if(activeWindows<5){const double n=activeWindows+1.;input+=(a-input)/n;processed+=(b-processed)/n;}else{input=a+average*(input-a);processed=b+average*(processed-b);}
         activeWindows=std::min(activeWindows+1,1000);
-        if(activeWindows>=5){const double loss=10.*std::log10(input/std::max(processed,1e-24));target=amp(std::clamp(loss,0.,maxDb)*std::clamp(amount,0.,1.));}
+        // A quieter/shorter heavily compressed passage should not vanish in
+        // a long average of uncompressed transients. Track window loss in dB,
+        // with a slow release to avoid chasing individual sidechain hits.
+        const double instant=std::clamp(10.*std::log10(a/std::max(b,1e-24)),0.,maxDb);
+        if(activeWindows==1)manualLoss=instant;
+        else manualLoss+=(instant-manualLoss)*(instant>manualLoss?.18:.045);
+        if(activeWindows>=5){const double loss=std::clamp(10.*std::log10(input/std::max(processed,1e-24)),0.,maxDb);const double recent=std::min({manualLoss,loss+.12,maxDb});target=amp((loss+upper*(recent-loss))*std::clamp(amount,0.,1.));}
       }
     }
-    gain=target+rise*(gain-target);return gain;
+    const double upper=std::clamp((amount-.75)*4.,0.,1.);const double time=rise+upper*((target>gain?manualRise:manualFall)-rise);gain=target+time*(gain-target);return gain;
   }
 };
 // Driven, stereo-symmetric soft limiting on the wet band. The clean
@@ -203,7 +215,7 @@ struct WarmthState {
     return amount*(mild+upper*(strong*safe-mild));
   }
 };
-struct BandState { double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0; RecoveryTiming recovery{},peakRecovery{}; };
+struct BandState { double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,glueAverage=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0; RecoveryTiming recovery{},peakRecovery{}; };
 #include "Spectral.h"
 struct FocusState {
   std::array<FocusFilter,2> main{},side{},recoveryProbe{};
@@ -213,7 +225,7 @@ struct FocusState {
   void coefficients(double rate){k=1./q;const double g=std::tan(pi*hz/rate);a1=1./(1.+g*(g+k));a2=g*a1;a3=g*a2;}
 };
 class EngineCore {
-  double sr=48000,smooth=0,rmsPole=0,output=0,masterMix=1; int countdown=0;
+  double sr=48000,smooth=0,rmsPole=0,glueAveragePole=0,output=0,masterMix=1; int countdown=0;
   Settings p{}; std::array<double,3> current{}; std::array<LR,3> filters{};
   std::array<Tree,2> main{},side{}; std::array<BandState,4> state{};
   std::array<FocusState,4> focus{}; std::array<AutoMakeupState,4> makeupMatch{}; std::array<WarmthState,4> warmth{}; SpectralBank spectral; InternalPeakBank internalPeaks;
@@ -222,8 +234,8 @@ class EngineCore {
   Quad effective{}, detector{};
   void updateFilters(){for(int i=0;i<3;++i)filters[i].set(current[i],sr);}
 public:
-  void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); rmsPole=pole(10,sr); main={};side={};state={};focus={};makeupMatch={};for(auto& m:makeupMatch)m.prepare(sr);warmth={};for(auto& w:warmth)w.prepare(sr);spectral.reset(sr);internalPeaks.reset(sr); initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
-  void clearInternalMode(int band){auto& s=state[band];s.reduction=s.history=s.extraGlue=s.gluePower=0.;internalPeaks.clearBandReduction(band);makeupMatch[band].clearMeasurement();makeupMatch[band].gain=1.;}
+  void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); rmsPole=pole(10,sr); glueAveragePole=pole(400,sr); main={};side={};state={};focus={};makeupMatch={};for(auto& m:makeupMatch)m.prepare(sr);warmth={};for(auto& w:warmth)w.prepare(sr);spectral.reset(sr);internalPeaks.reset(sr); initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
+  void clearInternalMode(int band){auto& s=state[band];s.reduction=s.history=s.extraGlue=s.gluePower=s.glueAverage=0.;internalPeaks.clearBandReduction(band);makeupMatch[band].clearMeasurement();makeupMatch[band].gain=1.;}
   // New detector source must not inherit attenuation from a different signal.
   void clearSpectralMode(int band){clearInternalMode(band);spectral.clearBandReduction(band);}
   void clearDetectorMode(int band){clearSpectralMode(band);state[band].rmsPower=0.;focus[band]={};warmth[band].clear();}
@@ -261,13 +273,16 @@ public:
       double level=v.rms?10.*std::log10(std::max(s.rmsPower,1e-24)):db(std::max(std::abs(x),std::abs(y)));
       detector[i]=v.rms?std::sqrt(std::max(s.rmsPower,0.)):std::max(std::abs(x),std::abs(y));
       double target=spectralActive(v)?0.:curve(level,v.threshold,std::max(1.,v.ratio),std::max(0.,v.knee),std::max(0.,v.range));
-      const double glue=glueBudget(v);
+      const double glue=glueBudget(v),upperGlue=glueUpper(v.glue);
+      if(upperGlue>0.){const double mp=std::max(a[i]*a[i],b[i]*b[i]);s.glueAverage=mp+glueAveragePole*(s.glueAverage-mp);}
+      else s.glueAverage=0.;
       if(glue>0.){
         // Keep the previously calibrated gentle response for learned amounts.
         // At the manual upper end, progressively give glue its own lower knee
         // so it remains useful even when the peak threshold is set high.
-        const double threshold=v.threshold+std::clamp(v.glue-2.,0.,1.)*(std::min(v.threshold,-42.)-v.threshold);
-        target=curve(10.*std::log10(std::max(s.rmsPower,1e-24)),threshold,std::min(1.6,std::max(1.,v.ratio)),std::max(8.,v.knee),glue);
+        const double threshold=v.threshold+upperGlue*(glueAdaptiveThreshold(s.glueAverage)-v.threshold);
+        const double ratio=std::min(1.6,std::max(1.,v.ratio));
+        target=curve(10.*std::log10(std::max(s.rmsPower,1e-24)),threshold,ratio+upperGlue*(4.-ratio),std::max(8.,v.knee),glue);
       }
       if(v.source<ExternalBand)s.reduction=s.recovery.step(target,s.reduction,glue>0.?s.glueAttack:s.attack,s.history);
       else {const double t=target<s.reduction?s.attack:s.release;s.reduction=target+t*(s.reduction-target);}
@@ -329,7 +344,11 @@ public:
       if(amount>0.||st.extraGlue!=0.){
         const double power=std::max(a[i]*a[i],b[i]*b[i]);
         st.gluePower=power+rmsPole*(st.gluePower-power);
-        const double target=curve(10.*std::log10(std::max(st.gluePower,1e-24)),-30.-24.*std::clamp(amount-2.,0.,1.),1.6,12.,3.)*(amount/3.);
+        const double level=10.*std::log10(std::max(st.gluePower,1e-24));
+        const double upper=glueUpper(amount);
+        const double mild=curve(level,-30.,1.6,12.,3.)*(amount/3.);
+        const double strong=upper>0.?curve(level,glueAdaptiveThreshold(st.glueAverage),4.,10.,12.):mild;
+        const double target=mild+upper*(strong-mild);
         const double t=target<st.extraGlue?st.glueAttack:st.glueRelease;
         st.extraGlue=target+t*(st.extraGlue-target);
         if(std::abs(st.extraGlue)<1e-8)st.extraGlue=0.;
@@ -352,7 +371,7 @@ public:
       if(focusRecovery>0.)for(int ch=0;ch<2;++ch)measured[ch]+=f.recoveryProbe[ch].tick(measured[ch],f.a1,f.a2,f.a3,f.k)*focusDelta[i]*focusRecovery;
       else f.recoveryProbe={};
       if(enabled||m.gain!=1.||m.activeWindows||m.samples){
-        const double g=m.tick(a[i],b[i],measured[0],measured[1],s.makeup,v.autoMakeup,enabled,6.+(v.source>=ExternalBand?3.*std::clamp((v.autoMakeup-.75)*4.,0.,1.):0.));
+        const double g=m.tick(a[i],b[i],measured[0],measured[1],s.makeup,v.autoMakeup,enabled,6.+(v.source>=ExternalBand?6.:12.)*std::clamp((v.autoMakeup-.75)*4.,0.,1.));
         if(g!=1.){const double delta=(g-1.)*s.blend*s.solo;wetOut[0]+=spectralWet[i][0]*delta;wetOut[1]+=spectralWet[i][1]*delta;}}
       // Color only the wet signal, after makeup and before focus.
       // The dry signal, detector, makeup estimator and sidechain are untouched.

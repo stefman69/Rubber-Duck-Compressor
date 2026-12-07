@@ -39,7 +39,7 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
     auto fr=name("Focus ratio");GetParam(focusRatioIdx(b))->InitDouble(fr.c_str(),mb4::defaultFocusRatio,1,20,.1,":1");
     auto wide=name("Internal band-wide compression");GetParam(wideIdx(b))->InitBool(wide.c_str(),false);
     auto sp=name("Spectral sidechain");GetParam(spectralIdx(b))->InitBool(sp.c_str(),true);
-    auto gl=name("Internal glue limit");GetParam(glueIdx(b))->InitDouble(gl.c_str(),0.,0.,3.,.1,"dB");
+    auto gl=name("Glue strength");GetParam(glueIdx(b))->InitDouble(gl.c_str(),0.,0.,3.,.1,"amt");
     auto wa=name("Internal warmth");GetParam(warmthIdx(b))->InitDouble(wa.c_str(),0.,0.,100.,1.,"%");
     auto am=name("Auto makeup amount");GetParam(autoMakeupIdx(b))->InitDouble(am.c_str(),0.,0.,100.,1.,"%");
   }

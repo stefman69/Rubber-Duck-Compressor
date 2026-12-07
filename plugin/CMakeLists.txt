@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(RubberDuck VERSION 0.1.50 LANGUAGES C CXX)
+project(RubberDuck VERSION 0.1.51 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(MB4_PLUGIN "Build iPlug2 VST3" OFF)
@@ -135,6 +135,9 @@ endforeach()
 
 add_executable(mb4_r050_tests Tests/r050.cpp)
 add_test(NAME mb4_r050 COMMAND mb4_r050_tests)
+
+add_executable(mb4_r051_tests Tests/r051.cpp)
+add_test(NAME mb4_r051 COMMAND mb4_r051_tests)
 
 # Regression fixtures create multiple full-size engine/FFT states by value.
 # Reserve sufficient stack on MSVC test executables only, not the plugin.
