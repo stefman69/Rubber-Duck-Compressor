@@ -33,6 +33,7 @@ public:
   // Successful host state loads invalidate recommendations, even identical values.
   std::atomic<unsigned> restoredState{0};
   std::atomic<int> audition{-1};
+  std::atomic<int> effectAudit{0},effectAuditMilliDb{-120000};
   std::atomic<bool> acceptMirroredAux{false};
 #if IPLUG_EDITOR
   std::shared_ptr<mb4ui::Display> analysisDisplay;
@@ -44,7 +45,7 @@ public:
   void ProcessBlock(sample** inputs,sample** outputs,int nFrames) override;
   void GetBusName(ERoute direction,int busIdx,int nBuses,WDL_String& str) const override;
 private:
-  mb4::Engine engine,analysisEngine; mb4::InternalDetectorProbe learnProbe;
+  mb4::Engine engine,analysisEngine; mb4::EffectAudit outputAudit; mb4::InternalDetectorProbe learnProbe;
   unsigned analysisToken=0,analysisRoute=0,analysisEpoch=0;int analysisCount=0;std::array<double,3> analysisCross{};
   mb4::AuxIdentity auxIdentity;
 #endif

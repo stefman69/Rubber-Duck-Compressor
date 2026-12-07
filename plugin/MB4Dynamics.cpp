@@ -57,7 +57,7 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
 int MB4Dynamics::UnserializeState(const IByteChunk& chunk,int startPos){
   static_assert(NumParams==mb4::stateParamCount,"update legacy state schema when appending parameters");
   const int end=mb4::restoreParameterState(chunk,startPos,[this](const IByteChunk& c,int pos){return Plugin::UnserializeState(c,pos);});
-  if(end>=0){learner.cancel();restoredState.fetch_add(1,std::memory_order_release);}
+  if(end>=0){effectAudit.store(0);learner.cancel();restoredState.fetch_add(1,std::memory_order_release);}
   return end;
 }
 #if IPLUG_EDITOR
@@ -67,10 +67,10 @@ void MB4Dynamics::OnIdle(){
   if(analysisDisplay&&(autoApplyLearn||analysisDisplay->token||analysisDisplay->manualPending||analysisDisplay->attached))analysisDisplay->pump(*this);
   Plugin::OnIdle();
 }
-void MB4Dynamics::OnUIClose(){audition.store(-1);if(analysisDisplay)analysisDisplay->detach();Plugin::OnUIClose();}
+void MB4Dynamics::OnUIClose(){audition.store(-1);effectAudit.store(0);if(analysisDisplay)analysisDisplay->detach();Plugin::OnUIClose();}
 #endif
 #if IPLUG_DSP
-void MB4Dynamics::OnReset(){engine.reset(GetSampleRate());analysisEngine.reset(GetSampleRate());analysisToken=0;telemetry.reset(GetSampleRate());learner.resetAudio();}
+void MB4Dynamics::OnReset(){engine.reset(GetSampleRate());outputAudit.reset(GetSampleRate());analysisEngine.reset(GetSampleRate());analysisToken=0;telemetry.reset(GetSampleRate());learner.resetAudio();}
 void MB4Dynamics::GetBusName(ERoute route,int bus,int,WDL_String& str) const{str.Set(route==ERoute::kOutput?"Output":bus==0?"Main Input":"Sidechain");}
 void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
   mb4::Settings p;for(int i=0;i<3;++i)p.cross[i]=GetParam(i)->Value();p.output=GetParam(Output)->Value();p.masterMix=GetParam(MasterMix)->Value()/100.;
@@ -81,6 +81,9 @@ void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
   p.count=int(GetParam(BandCount)->Value());
   p.audition=audition.load(std::memory_order_relaxed);
   engine.set(p);
+  const int audit=(!GetRenderingOffline()&&p.audition<0)?effectAudit.load(std::memory_order_relaxed):0;
+  if(GetRenderingOffline())outputAudit.reset(GetSampleRate());
+  outputAudit.begin(audit,engine,p);
   const bool l=IsChannelConnected(ERoute::kInput,0),r=IsChannelConnected(ERoute::kInput,1),sl=IsChannelConnected(ERoute::kInput,2),sr=IsChannelConnected(ERoute::kInput,3);
   const bool ol=IsChannelConnected(ERoute::kOutput,0),orr=IsChannelConnected(ERoute::kOutput,1);
   const mb4::Channels raw{l,r,sl,sr,ol,orr};
@@ -102,12 +105,14 @@ void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
   if(learning){if(analysisToken!=request.token){analysisEngine.reset(GetSampleRate());if(request.internal)learnProbe.reset(GetSampleRate());analysisToken=request.token;analysisRoute=route;analysisEpoch=epoch;analysisCount=learnSettings.count;analysisCross=learnSettings.cross;}analysisEngine.set(learnSettings);}
   mb4::AnalysisSample analysis;
   for(int i=0;i<frames;++i){const auto x=layout.read(in,i);
-    auto y=layout.adapt(engine.tick(x[0],x[1],x[2],x[3],layout.sideConnected()));
+    auto processed=engine.tick(x[0],x[1],x[2],x[3],layout.sideConnected());
+    auto y=layout.adapt(outputAudit.tick(audit,processed,x[0],x[1],x[2],x[3],layout.sideConnected()));
     if(learning&&learner.capturing()){analysisEngine.tick(x[0],x[1],request.internal?x[0]:x[2],request.internal?x[1]:x[3],request.internal||layout.sideConnected(),&analysis);if(request.internal){analysis.narrowMeasured=true;analysis.narrowPeak=learnProbe.tick(x[0],x[1],learnSettings.cross,learnSettings.count);}learner.push(analysis);}
     if(ol)out[0][i]=sample(y[0]);if(orr)out[1][i]=sample(y[1]);
     if(playing){mb4::Quad gr{}, detector{},focus{},focusDetector{};for(int j=0;j<4;++j){gr[j]=engine.effectiveReduction(j);detector[j]=engine.detectorAmplitude(j);focus[j]=engine.focusReduction(j);focusDetector[j]=engine.focusDetector(j);}
     telemetry.push(x[0],x[1],y[0],y[1],gr,x[2],x[3],mask,detector,focus,focusDetector);}
   }
+  effectAuditMilliDb.store(audit?outputAudit.milliDb():-120000,std::memory_order_relaxed);
   if(playing){telemetry.publishMakeup(engine.makeupGains());telemetry.publishGlue(engine.glueGains());telemetry.publishSpectral(engine.spectralGains());telemetry.publishInternalCenters(engine.internalCenters());}
 }
 #endif

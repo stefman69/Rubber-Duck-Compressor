@@ -1,8 +1,8 @@
 #pragma once
 #define PLUG_NAME "Rubber Duck"
 #define PLUG_MFR "Rubber Duck"
-#define PLUG_VERSION_HEX 0x00000131
-#define PLUG_VERSION_STR "0.1.49"
+#define PLUG_VERSION_HEX 0x00000132
+#define PLUG_VERSION_STR "0.1.50"
 #define PLUG_UNIQUE_ID 'M4D1'
 #define PLUG_MFR_ID 'M4Au'
 #define PLUG_URL_STR ""

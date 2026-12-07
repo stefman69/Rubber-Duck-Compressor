@@ -172,36 +172,41 @@ struct AutoMakeupState {
     gain=target+rise*(gain-target);return gain;
   }
 };
-// Low-level, odd-symmetric coloration of the wet branch only. The linear
-// signal stays untouched; low-pass stages feed only the nonlinear residual.
-// This reduces high-frequency alias generation without adding block latency.
+// Driven, stereo-symmetric soft limiting on the wet band. The clean
+// signal stays phase-aligned; the filtered branch contributes only distortion.
+// Separate mild and driven stages keep learned settings gentle while giving
+// the top of the manual knob a genuinely stronger character.
 struct WarmthState {
-  std::array<double,2> low1{},low2{},low3{},low4{},power{},wetPower{};
+  std::array<double,2> low1{},low2{},low3{},low4{},power{},wetPower{},shapePower{},drivePower{};
   double amount=0.,alpha=0.,envelope=0.;
-  void prepare(double rate){alpha=1.-std::exp(-2.*pi*std::min(8000.,rate*.13)/rate);envelope=pole(45.,rate);}
-  void clear(){low1={};low2={};low3={};low4={};power={};wetPower={};amount=0.;}
+  void prepare(double rate){alpha=1.-std::exp(-2.*pi*std::min(10000.,rate*.13)/rate);envelope=pole(45.,rate);}
+  void clear(){low1={};low2={};low3={};low4={};power={};wetPower={};shapePower={};drivePower={};amount=0.;}
   double tick(int ch,double x){
-    // The dry linear path has no delay. Four low-pass stages restrict only
-    // the driven nonlinear residual; slow level compensation avoids turning
-    // the color control into another loudness/compression control.
     auto& u=low1[ch];auto& v=low2[ch];auto& w=low3[ch];auto& t=low4[ch];
     u+=alpha*(x-u);v+=alpha*(u-v);w+=alpha*(v-w);t+=alpha*(w-t);
     if(std::abs(u)<1e-25)u=0.;if(std::abs(v)<1e-25)v=0.;if(std::abs(w)<1e-25)w=0.;if(std::abs(t)<1e-25)t=0.;
-    // Normalize only the nonlinear residual, never the linear wet output.
-    // A heavily ducked band still gets useful coloration, without restoring
-    // its lost amplitude or feeding un-ducked audio around the notch.
     auto& rms=wetPower[ch];rms=x*x+envelope*(rms-x*x);
-    const double drive=std::clamp(.20/std::sqrt(std::max(rms,1.e-8)),1.,16.);
+    const double drive=std::clamp(.20/std::sqrt(std::max(rms,1.e-10)),1.,64.);
     const double z=std::clamp(t*drive,-8.,8.),sq=36.*z*z;
     auto& e=power[ch];e=sq+envelope*(e-sq);if(e<1e-24)e=0.;
-    const double comp=(1.5*e)/(1.+1.5*e);
-    return -.70*amount*(z/drive)*(sq/(1.+sq)-comp);
+    const double mild= -.70*(z/drive)*(sq/(1.+sq)-(1.5*e)/(1.+1.5*e));
+    // Strong manual endpoint: normalized soft clip, with a nonlinearity that
+    // reaches the knee even on quiet bands. Do not amplify the dry path.
+    const double norm=std::max(std::sqrt(rms),1.e-6);
+    const double y=t/std::sqrt(1.+64.*(t/norm)*(t/norm));
+    auto& a=drivePower[ch];auto& b=shapePower[ch];
+    a=t*t+envelope*(a-t*t);b=y*y+envelope*(b-y*y);
+    const double match=std::clamp(std::sqrt(a/std::max(b,1.e-24)),1.,16.);
+    const double strong=y*match-t;
+    const double upper=std::clamp((amount-.4)/.6,0.,1.);
+    const double safe=std::clamp(8.*a/std::max(rms,1.e-24),0.,1.);
+    return amount*(mild+upper*(strong*safe-mild));
   }
 };
 struct BandState { double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0; RecoveryTiming recovery{},peakRecovery{}; };
 #include "Spectral.h"
 struct FocusState {
-  std::array<FocusFilter,2> main{},side{};
+  std::array<FocusFilter,2> main{},side{},recoveryProbe{};
   FlatFocus flat{},rounded{};double flatBlend=0,shapeBlend=0,span=0;
   double hz=1000,q=2,k=.5,a1=1,a2=0,a3=0,reduction=0,rms=0,blend=0,detector=0,effective=0;
   int countdown=0;bool initialized=false,external=false;
@@ -261,7 +266,7 @@ public:
         // Keep the previously calibrated gentle response for learned amounts.
         // At the manual upper end, progressively give glue its own lower knee
         // so it remains useful even when the peak threshold is set high.
-        const double threshold=v.threshold+std::clamp(v.glue-2.,0.,1.)*(std::min(v.threshold,-24.)-v.threshold);
+        const double threshold=v.threshold+std::clamp(v.glue-2.,0.,1.)*(std::min(v.threshold,-42.)-v.threshold);
         target=curve(10.*std::log10(std::max(s.rmsPower,1e-24)),threshold,std::min(1.6,std::max(1.,v.ratio)),std::max(8.,v.knee),glue);
       }
       if(v.source<ExternalBand)s.reduction=s.recovery.step(target,s.reduction,glue>0.?s.glueAttack:s.attack,s.history);
@@ -313,9 +318,8 @@ public:
     // original scalar-compression path bit-for-bit with spectral mode off.
     if(spectralRunning)for(int i=0;i<p.count;++i){const auto& s=state[i];const double g=amp(s.reduction+s.makeup),blend=s.blend*s.solo;
       wetOut[0]+=(spectralWet[i][0]-a[i]*g)*blend;wetOut[1]+=(spectralWet[i][1]-b[i]*g)*blend;}
-    // Match only the ordinary wet compressor output, before manual focus.
-    // Makeup and master output remain independent user trims. Explicit external
-    // recovery is capped at 6 dB and excludes independent glue; manual focus remains untouched.
+    // Estimate loss before independent glue. Upper manual recovery can also
+    // estimate focus loss, without bypassing the final focus filter.
     for(int i=0;i<p.count;++i){const auto& v=p.band[i];const auto& s=state[i];auto& m=makeupMatch[i];
       auto& st=state[i];
       const auto beforeGlue=spectralWet[i];
@@ -325,7 +329,7 @@ public:
       if(amount>0.||st.extraGlue!=0.){
         const double power=std::max(a[i]*a[i],b[i]*b[i]);
         st.gluePower=power+rmsPole*(st.gluePower-power);
-        const double target=curve(10.*std::log10(std::max(st.gluePower,1e-24)),-30.-12.*std::clamp(amount-2.,0.,1.),1.6,12.,3.)*(amount/3.);
+        const double target=curve(10.*std::log10(std::max(st.gluePower,1e-24)),-30.-24.*std::clamp(amount-2.,0.,1.),1.6,12.,3.)*(amount/3.);
         const double t=target<st.extraGlue?st.glueAttack:st.glueRelease;
         st.extraGlue=target+t*(st.extraGlue-target);
         if(std::abs(st.extraGlue)<1e-8)st.extraGlue=0.;
@@ -337,9 +341,18 @@ public:
           if(w>0.){const double base=std::clamp((amp(effective[i])-1.+w)/w,0.,1.);effective[i]=db(1.+w*(base*g-1.));}
         }
       }else st.gluePower=0.;
-      const bool enabled=v.autoMakeup>0.&&v.ratio>1.&&!v.bypass&&v.mix>0.&&p.masterMix>0.;
+      const bool enabled=v.autoMakeup>0.&&!v.bypass&&v.mix>0.&&p.masterMix>0.;
+      // A focus-only band can lose energy even at 1:1 ordinary ratio. At the
+      // upper manual setting estimate the owner's focus loss from a separate
+      // bell probe; never inject unfiltered audio around the final focus cut.
+      // Keep previously learned recovery amounts (<=75%) on ordinary loss.
+      auto measured=beforeGlue;
+      auto& f=focus[i];
+      const double focusRecovery=enabled&&v.focus&&f.initialized?std::clamp((v.autoMakeup-.75)*4.,0.,1.):0.;
+      if(focusRecovery>0.)for(int ch=0;ch<2;++ch)measured[ch]+=f.recoveryProbe[ch].tick(measured[ch],f.a1,f.a2,f.a3,f.k)*focusDelta[i]*focusRecovery;
+      else f.recoveryProbe={};
       if(enabled||m.gain!=1.||m.activeWindows||m.samples){
-        const double g=m.tick(a[i],b[i],beforeGlue[0],beforeGlue[1],s.makeup,v.autoMakeup,enabled,6.);
+        const double g=m.tick(a[i],b[i],measured[0],measured[1],s.makeup,v.autoMakeup,enabled,6.+(v.source>=ExternalBand?3.*std::clamp((v.autoMakeup-.75)*4.,0.,1.):0.));
         if(g!=1.){const double delta=(g-1.)*s.blend*s.solo;wetOut[0]+=spectralWet[i][0]*delta;wetOut[1]+=spectralWet[i][1]*delta;}}
       // Color only the wet signal, after makeup and before focus.
       // The dry signal, detector, makeup estimator and sidechain are untouched.
@@ -399,6 +412,33 @@ public:
   double detectorAmplitude(int b)const{return core.detectorAmplitude(b);}
   double reduction(int b)const{return core.reduction(b);}
   double effectiveReduction(int b)const{return core.effectiveReduction(b);}
+};
+// On-demand final-output comparison. Reference starts from a copy of the
+// active engine and runs the same samples with ONLY the selected effect off.
+// Normal rendering never runs a second engine. The reference settles before
+// audition fades in; closing the UI/offline rendering returns to normal.
+class EffectAudit {
+  Engine reference{};int mode=0,remaining=0;double rate=48000.,blend=0.,pole10=0.,meterPole=0.,baseEnergy=0.,deltaEnergy=0.;
+public:
+  void reset(double sr){rate=sr;mode=remaining=0;blend=baseEnergy=deltaEnergy=0.;pole10=pole(10.,rate);meterPole=pole(250.,rate);}
+  void begin(int requested,const Engine& actual,Settings s){
+    requested=std::clamp(requested,0,3);
+    if(requested&&requested!=mode){reference=actual;mode=requested;remaining=int(rate*.75);blend=baseEnergy=deltaEnergy=0.;}
+    if(!requested&&blend==0.){mode=remaining=0;return;}
+    if(!mode)return;
+    for(auto& b:s.band){if(mode==1)b.glue=0.;if(mode==2)b.autoMakeup=0.;if(mode==3)b.warmth=0.;}reference.set(s);
+  }
+  std::array<double,2> tick(int requested,const std::array<double,2>& y,double l,double r,double sl,double sr,bool sc){
+    if(!mode)return y;
+    const auto z=reference.tick(l,r,sl,sr,sc);const std::array<double,2> d{y[0]-z[0],y[1]-z[1]};
+    if(remaining>0)--remaining;
+    const double target=requested==mode&&remaining==0?1.:0.;
+    blend=target+pole10*(blend-target);
+    if(remaining==0&&requested==mode){const double a=.5*(y[0]*y[0]+y[1]*y[1]),b=.5*(d[0]*d[0]+d[1]*d[1]);baseEnergy=a+meterPole*(baseEnergy-a);deltaEnergy=b+meterPole*(deltaEnergy-b);}
+    if(!requested&&blend<1.e-7){mode=remaining=0;blend=0.;return y;}
+    return {y[0]+blend*(d[0]-y[0]),y[1]+blend*(d[1]-y[1])};
+  }
+  int milliDb()const{return remaining||baseEnergy<1.e-12?-120000:int(std::clamp(10000.*std::log10(std::max(deltaEnergy/baseEnergy,1.e-12)),-120000.,12000.));}
 };
 // Instantaneous static gain target from the selected detector; actual gain
 // reduction follows the attack/release envelope and is measured separately.
