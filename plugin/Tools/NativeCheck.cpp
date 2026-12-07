@@ -42,6 +42,9 @@ public:
 static void pump(){for(int i=0;i<30;++i){MSG m;while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(10);}}
 // Actual VST3 processing, with host parameter writes through the controller.
 // This catches a working editor/meter but ineffective audible output.
+// Namespace-scope constant avoids MSVC treating a captured local as a
+// nonconstant array extent when std::min binds it by reference.
+static constexpr int kEffectCheckBlockSize=256;
 static void checkEffects(IComponent* component,IEditController* ctrl){
   IAudioProcessor* processor=nullptr;
   require(component->queryInterface(INLINE_UID_OF(IAudioProcessor),reinterpret_cast<void**>(&processor))==kResultOk&&processor,"audio processor missing");
@@ -50,8 +53,8 @@ static void checkEffects(IComponent* component,IEditController* ctrl){
   SpeakerArrangement ins[2]={SpeakerArr::kStereo,SpeakerArr::kStereo},outs[1]={SpeakerArr::kStereo};
   require(processor->setBusArrangements(ins,2,outs,1)==kResultOk,"stereo sidechain arrangement rejected");
   require(component->activateBus(kAudio,kInput,0,true)==kResultOk&&component->activateBus(kAudio,kInput,1,true)==kResultOk&&component->activateBus(kAudio,kOutput,0,true)==kResultOk,"native bus activation failed");
-  constexpr int block=256;constexpr double rate=48000.,pi=3.14159265358979323846;
-  ProcessSetup setup{};setup.processMode=kOffline;setup.symbolicSampleSize=kSample32;setup.maxSamplesPerBlock=block;setup.sampleRate=rate;
+  constexpr double rate=48000.,pi=3.14159265358979323846;
+  ProcessSetup setup{};setup.processMode=kOffline;setup.symbolicSampleSize=kSample32;setup.maxSamplesPerBlock=kEffectCheckBlockSize;setup.sampleRate=rate;
   require(processor->setupProcessing(setup)==kResultOk,"native audio setup failed");
   // Parameter IDs are append-only; use plain-to-normalized host conversion.
   set(0,217);set(1,330);set(2,2200);set(3,5.4);set(52,100);set(53,4);
@@ -61,13 +64,13 @@ static void checkEffects(IComponent* component,IEditController* ctrl){
   auto render=[&](int mask){
     for(int b=0;b<4;++b){set(90+b,mask&1?3:0);set(94+b,mask&2?100:0);set(98+b,mask&4?100:0);}
     require(processor->setProcessing(true)==kResultOk,"native processing start failed");
-    std::array<Sample32,block> l{},r{},sl{},sr{},ol{},orr{};
+    std::array<Sample32,kEffectCheckBlockSize> l{},r{},sl{},sr{},ol{},orr{};
     Sample32* mainPtrs[]={l.data(),r.data()},*auxPtrs[]={sl.data(),sr.data()},*outPtrs[]={ol.data(),orr.data()};
     AudioBusBuffers inputs[2]{},outputs[1]{};inputs[0].numChannels=inputs[1].numChannels=outputs[0].numChannels=2;inputs[0].channelBuffers32=mainPtrs;inputs[1].channelBuffers32=auxPtrs;outputs[0].channelBuffers32=outPtrs;
     ProcessContext context{};context.sampleRate=rate;context.state=ProcessContext::kPlaying;
-    ProcessData data{};data.processMode=kOffline;data.symbolicSampleSize=kSample32;data.numSamples=block;data.numInputs=2;data.numOutputs=1;data.inputs=inputs;data.outputs=outputs;data.processContext=&context;
+    ProcessData data{};data.processMode=kOffline;data.symbolicSampleSize=kSample32;data.numSamples=kEffectCheckBlockSize;data.numInputs=2;data.numOutputs=1;data.inputs=inputs;data.outputs=outputs;data.processContext=&context;
     std::vector<double> samples;samples.reserve(96000);
-    for(int n=0;n<5*int(rate);n+=block){data.numSamples=std::min(block,5*int(rate)-n);context.projectTimeSamples=n;inputs[0].silenceFlags=inputs[1].silenceFlags=outputs[0].silenceFlags=0;
+    for(int n=0;n<5*int(rate);n+=kEffectCheckBlockSize){data.numSamples=std::min(kEffectCheckBlockSize,5*int(rate)-n);context.projectTimeSamples=n;inputs[0].silenceFlags=inputs[1].silenceFlags=outputs[0].silenceFlags=0;
       for(int j=0;j<data.numSamples;++j){const double t=(n+j)/rate,ph=std::fmod(t,.5),env=.30+.7*std::exp(-ph/.13);l[j]=Sample32(env*(.27*std::sin(2*pi*85*t)+.12*std::sin(2*pi*250*t)+.10*std::sin(2*pi*580*t)+.05*std::sin(2*pi*1500*t)+.025*std::sin(2*pi*3200*t)));r[j]=-l[j];sl[j]=Sample32((.2+.8*std::exp(-ph/.09))*.8*std::sin(2*pi*85*t));sr[j]=-sl[j];ol[j]=orr[j]=0;}
       require(processor->process(data)==kResultOk,"native audio callback failed");
       for(int j=0;j<data.numSamples;++j){require(std::isfinite(ol[j])&&std::isfinite(orr[j]),"native nonfinite output");if(n+j>=3*int(rate))samples.push_back(ol[j]);}
