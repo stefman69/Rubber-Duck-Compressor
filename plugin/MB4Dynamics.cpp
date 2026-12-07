@@ -45,7 +45,7 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
   }
 #if IPLUG_EDITOR
   analysisDisplay=std::make_shared<mb4ui::Display>();
-  mMakeGraphicsFunc=[&](){return MakeGraphics(*this,PLUG_WIDTH,PLUG_HEIGHT,PLUG_FPS,1.);};
+  mMakeGraphicsFunc=[&](){return MakeGraphics(*this,PLUG_WIDTH,PLUG_HEIGHT,PLUG_FPS,mb4ui::WindowScalePreference::scale());};
   mLayoutFunc=[&](IGraphics* g){
     mb4ui::layout(*this,g);
   };

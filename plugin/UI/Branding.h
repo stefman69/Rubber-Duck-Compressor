@@ -1,5 +1,8 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <mutex>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -88,6 +91,22 @@ struct GapFoam {
     const float lift=std::clamp((layer+.5f)*cell+m.dy*.28f,r,h-r);
     return {stagger*2.6f+m.dx,-lift,r};
   }
+};
+// Application-wide editor preference, independent of project parameters.
+struct WindowScalePreference {
+  static std::filesystem::path path(){
+#ifdef MB4_WINDOW_SCALE_TEST
+    // Never overwrite a real user's global preference during build tests.
+    static const auto p=std::filesystem::temp_directory_path()/("rubber-duck-scale-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))/"window-scale.txt";return p;
+#else
+    auto p=mb4::AutoLearnPreference::path();return p.empty()?p:p.parent_path()/"window-scale.txt";
+#endif
+  }
+  static bool valid(int n){return n==50||n==65||n==75||n==85||n==100||n==115||n==125;}
+  static int read(const std::filesystem::path& p=path()) noexcept {try{std::ifstream f(p);int n=100;return (f>>n)&&valid(n)?n:100;}catch(...){return 100;}}
+  static std::atomic<int>& shared(){static std::atomic<int> v{read()};return v;}
+  static float scale(){return shared().load(std::memory_order_relaxed)*.01f;}
+  static bool set(int n,const std::filesystem::path& p=path()) noexcept {if(!valid(n))return false;try{static std::mutex lock;std::lock_guard<std::mutex> g(lock);shared().store(n,std::memory_order_relaxed);if(p.empty())return false;std::error_code ec;std::filesystem::create_directories(p.parent_path(),ec);if(ec)return false;auto temp=p;temp+=".tmp";{std::ofstream f(temp,std::ios::trunc);if(!f)return false;f<<n<<'\n';f.flush();if(!f)return false;}std::filesystem::rename(temp,p,ec);if(ec){std::error_code ignored;std::filesystem::remove(temp,ignored);}return !ec;}catch(...){return false;}}
 };
 struct DuckPreference {
   static std::filesystem::path path(){auto p=mb4::AutoLearnPreference::path();return p.empty()?p:p.parent_path()/"show-ducks.txt";}

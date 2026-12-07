@@ -176,10 +176,10 @@ struct AutoMakeupState {
 // signal stays untouched; low-pass stages feed only the nonlinear residual.
 // This reduces high-frequency alias generation without adding block latency.
 struct WarmthState {
-  std::array<double,2> low1{},low2{},low3{},low4{},power{};
+  std::array<double,2> low1{},low2{},low3{},low4{},power{},wetPower{};
   double amount=0.,alpha=0.,envelope=0.;
   void prepare(double rate){alpha=1.-std::exp(-2.*pi*std::min(8000.,rate*.13)/rate);envelope=pole(45.,rate);}
-  void clear(){low1={};low2={};low3={};low4={};power={};amount=0.;}
+  void clear(){low1={};low2={};low3={};low4={};power={};wetPower={};amount=0.;}
   double tick(int ch,double x){
     // The dry linear path has no delay. Four low-pass stages restrict only
     // the driven nonlinear residual; slow level compensation avoids turning
@@ -187,10 +187,15 @@ struct WarmthState {
     auto& u=low1[ch];auto& v=low2[ch];auto& w=low3[ch];auto& t=low4[ch];
     u+=alpha*(x-u);v+=alpha*(u-v);w+=alpha*(v-w);t+=alpha*(w-t);
     if(std::abs(u)<1e-25)u=0.;if(std::abs(v)<1e-25)v=0.;if(std::abs(w)<1e-25)w=0.;if(std::abs(t)<1e-25)t=0.;
-    const double z=std::clamp(t,-8.,8.),sq=36.*z*z;
+    // Normalize only the nonlinear residual, never the linear wet output.
+    // A heavily ducked band still gets useful coloration, without restoring
+    // its lost amplitude or feeding un-ducked audio around the notch.
+    auto& rms=wetPower[ch];rms=x*x+envelope*(rms-x*x);
+    const double drive=std::clamp(.20/std::sqrt(std::max(rms,1.e-8)),1.,16.);
+    const double z=std::clamp(t*drive,-8.,8.),sq=36.*z*z;
     auto& e=power[ch];e=sq+envelope*(e-sq);if(e<1e-24)e=0.;
     const double comp=(1.5*e)/(1.+1.5*e);
-    return -.30*amount*z*(sq/(1.+sq)-comp);
+    return -.70*amount*(z/drive)*(sq/(1.+sq)-comp);
   }
 };
 struct BandState { double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0; RecoveryTiming recovery{},peakRecovery{}; };
@@ -310,16 +315,17 @@ public:
       wetOut[0]+=(spectralWet[i][0]-a[i]*g)*blend;wetOut[1]+=(spectralWet[i][1]-b[i]*g)*blend;}
     // Match only the ordinary wet compressor output, before manual focus.
     // Makeup and master output remain independent user trims. Explicit external
-    // recovery is slow and capped at 3 dB; manual focus remains untouched.
+    // recovery is capped at 6 dB and excludes independent glue; manual focus remains untouched.
     for(int i=0;i<p.count;++i){const auto& v=p.band[i];const auto& s=state[i];auto& m=makeupMatch[i];
       auto& st=state[i];
+      const auto beforeGlue=spectralWet[i];
       // Independent main-band glue in broad/full/external modes, including
       // neutral ordinary compression. Peak mode retains its shared GR budget.
       const double amount=glueBudget(v)>0.?0.:std::clamp(v.glue,0.,3.);
       if(amount>0.||st.extraGlue!=0.){
         const double power=std::max(a[i]*a[i],b[i]*b[i]);
         st.gluePower=power+rmsPole*(st.gluePower-power);
-        const double target=curve(10.*std::log10(std::max(st.gluePower,1e-24)),-30.,1.6,12.,3.)*(amount/3.);
+        const double target=curve(10.*std::log10(std::max(st.gluePower,1e-24)),-30.-12.*std::clamp(amount-2.,0.,1.),1.6,12.,3.)*(amount/3.);
         const double t=target<st.extraGlue?st.glueAttack:st.glueRelease;
         st.extraGlue=target+t*(st.extraGlue-target);
         if(std::abs(st.extraGlue)<1e-8)st.extraGlue=0.;
@@ -331,9 +337,9 @@ public:
           if(w>0.){const double base=std::clamp((amp(effective[i])-1.+w)/w,0.,1.);effective[i]=db(1.+w*(base*g-1.));}
         }
       }else st.gluePower=0.;
-      const bool enabled=v.autoMakeup>0.&&(v.ratio>1.||v.glue>0.)&&!v.bypass&&v.mix>0.&&p.masterMix>0.;
+      const bool enabled=v.autoMakeup>0.&&v.ratio>1.&&!v.bypass&&v.mix>0.&&p.masterMix>0.;
       if(enabled||m.gain!=1.||m.activeWindows||m.samples){
-        const double g=m.tick(a[i],b[i],spectralWet[i][0],spectralWet[i][1],s.makeup,v.autoMakeup,enabled,v.source>=ExternalBand?3.:6.);
+        const double g=m.tick(a[i],b[i],beforeGlue[0],beforeGlue[1],s.makeup,v.autoMakeup,enabled,6.);
         if(g!=1.){const double delta=(g-1.)*s.blend*s.solo;wetOut[0]+=spectralWet[i][0]*delta;wetOut[1]+=spectralWet[i][1]*delta;}}
       // Color only the wet signal, after makeup and before focus.
       // The dry signal, detector, makeup estimator and sidechain are untouched.

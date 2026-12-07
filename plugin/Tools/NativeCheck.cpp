@@ -10,10 +10,15 @@
 #include <fstream>
 #include <vector>
 #include <iterator>
+#include <array>
+#include <cmath>
+#include <algorithm>
 #include "pluginterfaces/base/ipluginbase.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
+#include "pluginterfaces/vst/vstspeaker.h"
+#include "pluginterfaces/vst/ivstprocesscontext.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivsthostapplication.h"
 using namespace Steinberg;
@@ -35,6 +40,44 @@ public:
   tresult PLUGIN_API createInstance(TUID,TUID,void** obj) override{*obj=nullptr;return kNoInterface;}
 };
 static void pump(){for(int i=0;i<30;++i){MSG m;while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(10);}}
+// Actual VST3 processing, with host parameter writes through the controller.
+// This catches a working editor/meter but ineffective audible output.
+static void checkEffects(IComponent* component,IEditController* ctrl){
+  IAudioProcessor* processor=nullptr;
+  require(component->queryInterface(INLINE_UID_OF(IAudioProcessor),reinterpret_cast<void**>(&processor))==kResultOk&&processor,"audio processor missing");
+  std::array<ParamValue,109> saved{};for(ParamID i=0;i<saved.size();++i)saved[i]=ctrl->getParamNormalized(i);
+  auto set=[&](ParamID id,double plain){const auto norm=ctrl->plainParamToNormalized(id,plain);require(ctrl->setParamNormalized(id,norm)==kResultOk,"native parameter write rejected");require(std::abs(ctrl->getParamNormalized(id)-norm)<.001,"native parameter did not change");};
+  SpeakerArrangement ins[2]={SpeakerArr::kStereo,SpeakerArr::kStereo},outs[1]={SpeakerArr::kStereo};
+  require(processor->setBusArrangements(ins,2,outs,1)==kResultOk,"stereo sidechain arrangement rejected");
+  require(component->activateBus(kAudio,kInput,0,true)==kResultOk&&component->activateBus(kAudio,kInput,1,true)==kResultOk&&component->activateBus(kAudio,kOutput,0,true)==kResultOk,"native bus activation failed");
+  constexpr int block=256;constexpr double rate=48000.,pi=3.14159265358979323846;
+  ProcessSetup setup{};setup.processMode=kOffline;setup.symbolicSampleSize=kSample32;setup.maxSamplesPerBlock=block;setup.sampleRate=rate;
+  require(processor->setupProcessing(setup)==kResultOk,"native audio setup failed");
+  // Parameter IDs are append-only; use plain-to-normalized host conversion.
+  set(0,217);set(1,330);set(2,2200);set(3,5.4);set(52,100);set(53,4);
+  for(int b=0;b<4;++b){const int base=4+12*b;set(base,-120);set(base+1,1);set(base+5,0);set(base+6,24);set(base+7,100);set(base+8,2);set(base+10,0);set(base+11,0);set(86+b,1);set(54+4*b,0);}
+  set(4,-46.2);set(5,6.6);set(6,3);set(7,110);set(10,17.6);set(54,1);set(55,85);set(56,2);set(57,24);set(78,-65);set(82,8);set(22,10.6);
+  require(component->setActive(true)==kResultOk,"native audio activation failed");
+  auto render=[&](int mask){
+    for(int b=0;b<4;++b){set(90+b,mask&1?3:0);set(94+b,mask&2?100:0);set(98+b,mask&4?100:0);}
+    require(processor->setProcessing(true)==kResultOk,"native processing start failed");
+    std::array<Sample32,block> l{},r{},sl{},sr{},ol{},orr{};
+    Sample32* mainPtrs[]={l.data(),r.data()},*auxPtrs[]={sl.data(),sr.data()},*outPtrs[]={ol.data(),orr.data()};
+    AudioBusBuffers inputs[2]{},outputs[1]{};inputs[0].numChannels=inputs[1].numChannels=outputs[0].numChannels=2;inputs[0].channelBuffers32=mainPtrs;inputs[1].channelBuffers32=auxPtrs;outputs[0].channelBuffers32=outPtrs;
+    ProcessContext context{};context.sampleRate=rate;context.state=ProcessContext::kPlaying;
+    ProcessData data{};data.processMode=kOffline;data.symbolicSampleSize=kSample32;data.numSamples=block;data.numInputs=2;data.numOutputs=1;data.inputs=inputs;data.outputs=outputs;data.processContext=&context;
+    std::vector<double> samples;samples.reserve(96000);
+    for(int n=0;n<5*int(rate);n+=block){data.numSamples=std::min(block,5*int(rate)-n);context.projectTimeSamples=n;inputs[0].silenceFlags=inputs[1].silenceFlags=outputs[0].silenceFlags=0;
+      for(int j=0;j<data.numSamples;++j){const double t=(n+j)/rate,ph=std::fmod(t,.5),env=.30+.7*std::exp(-ph/.13);l[j]=Sample32(env*(.27*std::sin(2*pi*85*t)+.12*std::sin(2*pi*250*t)+.10*std::sin(2*pi*580*t)+.05*std::sin(2*pi*1500*t)+.025*std::sin(2*pi*3200*t)));r[j]=-l[j];sl[j]=Sample32((.2+.8*std::exp(-ph/.09))*.8*std::sin(2*pi*85*t));sr[j]=-sl[j];ol[j]=orr[j]=0;}
+      require(processor->process(data)==kResultOk,"native audio callback failed");
+      for(int j=0;j<data.numSamples;++j){require(std::isfinite(ol[j])&&std::isfinite(orr[j]),"native nonfinite output");if(n+j>=3*int(rate))samples.push_back(ol[j]);}
+    }
+    require(processor->setProcessing(false)==kResultOk,"native processing stop failed");return samples;
+  };
+  const auto base=render(0);double energy=0.;for(double x:base)energy+=x*x;require(energy>1e-3,"native audio returned silence");
+  for(int mask:{1,2,4,7}){const auto changed=render(mask);require(changed.size()==base.size(),"native audio sample count changed");double power=0.,delta=0.;for(size_t i=0;i<base.size();++i){power+=changed[i]*changed[i];const double e=changed[i]-base[i];delta+=e*e;}const double level=10*std::log10(power/energy);std::cout<<"NATIVE EFFECT mask "<<mask<<" level "<<level<<" dB, relative difference "<<10*std::log10(std::max(delta/energy,1e-24))<<" dB"<<std::endl;require(delta/energy>.003,"native effect did not materially alter audio buffers");if(mask==1)require(level< -1.8,"native glue did not attenuate output");if(mask==2)require(level>.65,"native recovery did not restore output");}
+  require(component->setActive(false)==kResultOk,"native deactivation failed");for(ParamID i=0;i<saved.size();++i)require(ctrl->setParamNormalized(i,saved[i])==kResultOk,"native parameter restoration failed");processor->release();step("PASS native VST3 output A/B: isolated glue, recovery, saturation and combined controls");
+}
 int wmain(int argc,wchar_t** argv){try{
   require(argc==2,"expected DLL path");CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
   step("NATIVE CHECK: LoadLibrary");HMODULE module=LoadLibraryW(argv[1]);if(!module){std::cerr<<"Win32 error "<<GetLastError()<<std::endl;return 2;}
@@ -68,6 +111,7 @@ int wmain(int argc,wchar_t** argv){try{
   require(found&&std::strcmp(info.name,"Rubber Duck")==0,"effect class/name missing");Host host;
   step("NATIVE CHECK: create component and initialize");IComponent* component=nullptr;require(factory->createInstance(info.cid,INLINE_UID_OF(IComponent),reinterpret_cast<void**>(&component))==kResultOk&&component,"component creation failed");require(component->initialize(&host)==kResultOk,"component initialization failed");
   IEditController* ctrl=nullptr;require(component->queryInterface(INLINE_UID_OF(IEditController),reinterpret_cast<void**>(&ctrl))==kResultOk&&ctrl,"single-component controller missing");require(ctrl->getParameterCount()>=109,"parameter count too small");step("PASS component and parameters");
+  checkEffects(component,ctrl);
   step("NATIVE CHECK: create and attach native editor twice");
   for(int i=0;i<2;++i){auto* view=ctrl->createView(ViewType::kEditor);require(view!=nullptr,"createView failed");require(view->isPlatformTypeSupported(kPlatformTypeHWND)==kResultTrue,"HWND not supported");
     HWND window=CreateWindowExW(0,L"STATIC",L"Rubber Duck native editor check",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0,0,1080,800,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);require(window!=nullptr,"host window creation failed");ShowWindow(window,SW_SHOWNOACTIVATE);
