@@ -48,7 +48,7 @@ static constexpr int kEffectCheckBlockSize=256;
 static void checkEffects(IComponent* component,IEditController* ctrl){
   IAudioProcessor* processor=nullptr;
   require(component->queryInterface(INLINE_UID_OF(IAudioProcessor),reinterpret_cast<void**>(&processor))==kResultOk&&processor,"audio processor missing");
-  std::array<ParamValue,132> saved{};for(ParamID i=0;i<saved.size();++i)saved[i]=ctrl->getParamNormalized(i);
+  std::array<ParamValue,133> saved{};for(ParamID i=0;i<saved.size();++i)saved[i]=ctrl->getParamNormalized(i);
   auto set=[&](ParamID id,double plain){const auto norm=ctrl->plainParamToNormalized(id,plain);require(ctrl->setParamNormalized(id,norm)==kResultOk,"native parameter write rejected");require(std::abs(ctrl->getParamNormalized(id)-norm)<.001,"native parameter did not change");};
   SpeakerArrangement ins[2]={SpeakerArr::kStereo,SpeakerArr::kStereo},outs[1]={SpeakerArr::kStereo};
   require(processor->setBusArrangements(ins,2,outs,1)==kResultOk,"stereo sidechain arrangement rejected");
@@ -57,7 +57,7 @@ static void checkEffects(IComponent* component,IEditController* ctrl){
   ProcessSetup setup{};setup.processMode=kOffline;setup.symbolicSampleSize=kSample32;setup.maxSamplesPerBlock=kEffectCheckBlockSize;setup.sampleRate=rate;
   require(processor->setupProcessing(setup)==kResultOk,"native audio setup failed");
   // Parameter IDs are append-only; use plain-to-normalized host conversion.
-  set(131,0);set(130,0);set(117,6);set(118,1); // Saved Bass and Kick learning hints (no direct DSP change).
+  set(132,0);set(131,0);set(130,0);set(117,6);set(118,1); // Saved Bass and Kick learning hints (no direct DSP change).
   set(0,217);set(1,330);set(2,2200);set(3,5.4);set(52,100);set(53,4);
   for(int b=0;b<4;++b){const int base=4+12*b;set(base,-120);set(base+1,1);set(base+5,0);set(base+6,24);set(base+7,100);set(base+8,2);set(base+10,0);set(base+11,0);set(86+b,1);set(54+4*b,0);}
   set(4,-46.2);set(5,6.6);set(6,3);set(7,110);set(10,17.6);set(54,1);set(55,85);set(56,2);set(57,24);set(78,-65);set(82,8);set(22,10.6);
@@ -166,7 +166,7 @@ int wmain(int argc,wchar_t** argv){try{
   PClassInfo info{};bool found=false;for(int32 i=0;i<factory->countClasses();++i){PClassInfo c{};if(factory->getClassInfo(i,&c)==kResultOk){std::cout<<"Factory class: "<<c.name<<" / "<<c.category<<std::endl;if(std::strcmp(c.category,kVstAudioEffectClass)==0){info=c;found=true;break;}}}
   require(found&&std::strcmp(info.name,"Rubber Duck")==0,"effect class/name missing");Host host;
   step("NATIVE CHECK: create component and initialize");IComponent* component=nullptr;require(factory->createInstance(info.cid,INLINE_UID_OF(IComponent),reinterpret_cast<void**>(&component))==kResultOk&&component,"component creation failed");require(component->initialize(&host)==kResultOk,"component initialization failed");
-  IEditController* ctrl=nullptr;require(component->queryInterface(INLINE_UID_OF(IEditController),reinterpret_cast<void**>(&ctrl))==kResultOk&&ctrl,"single-component controller missing");require(ctrl->getParameterCount()>=132,"parameter count too small");step("PASS component and parameters");
+  IEditController* ctrl=nullptr;require(component->queryInterface(INLINE_UID_OF(IEditController),reinterpret_cast<void**>(&ctrl))==kResultOk&&ctrl,"single-component controller missing");require(ctrl->getParameterCount()>=133,"parameter count too small");step("PASS component and parameters");
   checkEffects(component,ctrl);
   step("NATIVE CHECK: create and attach native editor twice");
   for(int i=0;i<2;++i){auto* view=ctrl->createView(ViewType::kEditor);require(view!=nullptr,"createView failed");require(view->isPlatformTypeSupported(kPlatformTypeHWND)==kResultTrue,"HWND not supported");

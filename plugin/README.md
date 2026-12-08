@@ -1,9 +1,9 @@
-# Rubber Duck Compressor R047 — 0.1.47
+# Rubber Duck Compressor R084 — 0.1.84
 
-Release candidate source, not a precompiled VST3. All authored inputs and original graphics are included. No previous revision or dependency folder is needed.
+Release candidate source, not a precompiled VST3. The R084 changed-files archive is a cumulative overlay for the original gluey repository at commit `703f60898700739185a28f5d644dcc475caa4f4e`. Apply it at the repository root before building; no intermediate update is required.
 
 ## Windows x64 build
-1. Extract the **entire** standalone ZIP to a new writable directory. Close Waveform/FL Studio before installing.
+1. Extract your original repository to a writable directory, then extract the R084 changed-files archive at that repository root. Close Waveform/FL Studio before installing.
 2. Prerequisites: Python 3.8+, Git, CMake, Visual Studio 2022 (Desktop development with C++, MSVC x64 and Windows SDK), internet access. The builder acquires its own pinned iPlug2 and Steinberg VST3 SDK in `deps/`.
 3. Double-click `BUILD_WINDOWS.cmd`. This checks the source, runs the portable Python and C++ regression tests, builds the native VST3, verifies embedded artwork/font resources, and runs a native editor smoke test. Only after validation succeeds does it stage and install the plugin to `%LOCALAPPDATA%\Programs\Common\VST3\Rubber Duck.vst3`, backing up previous user-level copies outside that scan location. Existing system-wide copies may need separate attention; do not delete them blindly.
 4. For build-only (no installation), open a terminal in this folder and run `BUILD_WINDOWS.cmd --no-install`. The validated bundle is in `dist/Rubber Duck.vst3` if successful.
@@ -12,9 +12,9 @@ Release candidate source, not a precompiled VST3. All authored inputs and origin
 `python BUILD.py --check-source` checks the authored inventory without downloads. `python BUILD.py --dsp-only` builds and runs the portable tests without downloading the SDK. `python VERIFY_SOURCE.py` verifies the original distribution files against the SHA-256 manifest; after intentional edits it should report differences.
 
 ## GitHub Actions alternative
-Use the separate `Rubber_Duck_R047_GitHub_Update.zip`, not the standalone ZIP, when uploading the tracked source tree. Extract it, create a new branch from your current main, and upload the contents at the repository root (the archive has `plugin/BUILD.py`, not a nested release folder). Commit to that branch. In the existing Windows workflow (`Build Rubber Duck for Windows`), choose **Run workflow** and select the new branch. It runs `plugin/BUILD.py --no-install` and publishes `Rubber-Duck-Windows-x64` only after the native load check succeeds; diagnostics are in `Rubber-Duck-build-logs`. No need to overwrite main. A push to main would trigger its existing workflow automatically, but is not recommended until validation. The repository branch operation was forbidden to the assistant, so no remote branch or workflow has been created.
+Use `Rubber_Duck_R084_Changed_Files_Only.zip` when updating the tracked source tree. Extract it, create a new branch from the matching gluey source, and upload the contents at the repository root (the archive has changed files under `plugin/`, not a nested release folder). Commit to that branch. In the existing Windows workflow (`Build Rubber Duck for Windows`), choose **Run workflow** and select the new branch. It runs `plugin/BUILD.py --no-install` and publishes `Rubber-Duck-Windows-x64` only after the native load check succeeds; diagnostics are in `Rubber-Duck-build-logs`. No need to overwrite main. A push to main would trigger its existing workflow automatically, but is not recommended until validation. The repository branch operation was forbidden to the assistant, so no remote branch or workflow has been created.
 
 ## What changed
-R047 freezes the R046 production DSP, host adapter, state handling, and editor. Version/launcher metadata and release packaging were updated. See `Documentation/R046_BUILD_READINESS.md` and `Documentation/R047_RELEASE_VALIDATION.md` for test provenance, and earlier notes for the R030–R045 feature and review history.
+R074–R084 revise the named model DSP, five-level adaptive learner, coloration, sidechain envelopes, local output review and tile layout. See `Documentation/R084_INTEGRATION.md` and the R074–R083 notes for model-specific changes and test provenance.
 
-Actual Waveform 13 / FL Studio loading, session restoration, CPU use and loudness-matched listening remain acceptance tests. Do not interpret portable tests or the R029 historical Windows receipt as an R047 native build receipt.
+Actual Waveform 13 / FL Studio loading, session restoration, CPU use and loudness-matched listening remain acceptance tests. Do not interpret portable tests or historical Windows receipts as an R084 native build receipt.

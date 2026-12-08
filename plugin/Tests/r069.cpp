@@ -38,10 +38,10 @@ static double review(const Guess& g,Strength strength,double gain){
 int main(){try{
  std::cout<<std::fixed<<std::setprecision(3);double priorThreshold=0.;
  for(double gain:{1.,amp(-12.),amp(-24.)}){
-  auto capture=violinCapture(gain);auto a=learned(*capture,Strength::Aggressive),h=learned(*capture,Strength::Heavy);
+  auto capture=violinCapture(gain);auto a=learned(*capture,Strength::Heavy),h=learned(*capture,Strength::HeavyPlus);
   int b=0;for(int k=1;k<4;++k)if(h.bands[k].overlap>h.bands[b].overlap)b=k;
   const auto& q=h.bands[b];check(q.selected&&a.bands[b].selected,"dominant band measured");
-  const double lossA=review(a,Strength::Aggressive,gain),lossH=review(h,Strength::Heavy,gain);
+  const double lossA=review(a,Strength::Heavy,gain),lossH=review(h,Strength::HeavyPlus,gain);
   std::cout<<"Input "<<db(gain)<<" dB: Aggressive RMS "<<lossA<<" / Heavy "<<lossH<<"; dominant band "<<b+1<<" threshold "<<q.threshold<<", ratio "<<q.ratio<<", peak "<<q.peak<<", body spread "<<q.character.spread<<"\n";
 #ifndef RD_R068_REFERENCE
   check(lossH<lossA-4.,"Heavy is audibly stronger after output review");
@@ -51,6 +51,6 @@ int main(){try{
 #endif
   priorThreshold=q.threshold;
  }
- Guess g;g.status=GuessStatus::Ready;auto& b=g.bands[0];b.selected=true;b.source=ExternalBand;b.range=10.;b.ratio=4.;b.threshold=-36.;const auto before=b;strengthenInternal(g,Strength::Heavy);check(same(before,b),"external policy unchanged by internal strength refinement");
+ Guess g;g.status=GuessStatus::Ready;auto& b=g.bands[0];b.selected=true;b.source=ExternalBand;b.range=10.;b.ratio=4.;b.threshold=-36.;const auto before=b;strengthenInternal(g,Strength::HeavyPlus);check(same(before,b),"external policy unchanged by internal strength refinement");
  std::cout<<"PASS R069 level-relative violin and output review\n";
  }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

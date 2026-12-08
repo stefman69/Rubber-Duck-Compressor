@@ -5,8 +5,8 @@
 namespace mb4 {
 // Parameter-only state, optionally followed by the VST3 bypass word.
 // Preserve R025 conventional sidechain and later added features off.
-inline constexpr int stateParamCount=132;
-inline constexpr std::array<int,19> supportedStateCounts{{86,90,94,98,102,105,109,113,117,119,123,124,126,127,128,129,130,131,stateParamCount}};
+inline constexpr int stateParamCount=133;
+inline constexpr std::array<int,20> supportedStateCounts{{86,90,94,98,102,105,109,113,117,119,123,124,126,127,128,129,130,131,132,stateParamCount}};
 inline int stateCount(int bytes) noexcept {
   for(int n:supportedStateCounts){const int body=n*int(sizeof(double));if(bytes==body||bytes==body+int(sizeof(std::int32_t)))return n;}return -1;
 }

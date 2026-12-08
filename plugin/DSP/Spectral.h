@@ -120,6 +120,7 @@ public:
   // A mode transition gets its own new gain path. Keep valid detector
   // history for neighbouring bands, but never carry obsolete cuts into it.
   void clearBandReduction(int band){motion[band]={};for(int i=0;i<valid;++i){auto& c=cells[i];if(c.owner!=band)continue;c.audio={};c.reduction=c.applied=c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;if constexpr(!Internal)c.eq={};}}
+  void clearResponseHistory(){for(int i=0;i<valid;++i)cells[i].recoveryHistory=0.;}
   void clearSide(){for(int i=0;i<valid;++i){auto& c=cells[i];c.detector={};c.peak=c.power=c.level=c.recoveryHistory=0.;}}
   // Process each owning band before wet/dry mixing. The dry path stays exact.
   // Each cell uses its owner's ordinary threshold, ratio, knee and time constants.

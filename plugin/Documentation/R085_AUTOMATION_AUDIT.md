@@ -1,0 +1,15 @@
+# R085 — final automation audit
+
+Cumulative from the original Rubber-Duck-Compressor-gluey.zip (703f60898700739185a28f5d644dcc475caa4f4e). Version 0.1.85. No audio-thread gain-law, parameter layout, dependency, artwork, or latency changes relative to R084.
+
+## Findings and corrections
+
+- Output review previously held the first two seconds of a longer analysis, even if later music differed. The UI-owned ReviewCapture now retains a bounded rolling two-second contiguous sample window; dropped frame sequences and context changes reset it. The moved capture is linearized once at review start. Partial captures survive the initial attempt to start review. The existing pending-review deadline and manual-only fallback remain.
+- External review now requires at least one complete evaluated 20 ms source-time window with both active main and trigger energy. The 350 ms warmup and true-peak delay alignment are excluded from evidence. Silence, trigger-only warmup, and temporally disjoint signals cannot certify a recommendation. This is a conservative window-energy criterion, not a proof of spectral conflict or gain reduction; the existing learner still determines spectral conflict. Sparse overlapping events remain eligible. Dropped telemetry, insufficient overlap, or a quiet ending may delay automatic application or require manual relearning.
+- Review uses IParam::Constrain instead of a bare min/max clamp, matching the host parameter's clipping/stepping rules. Confirmed the public method in the exact pinned iPlug2 revision 1e2247f22cfd6091c371e974104644ef71a9e64f, IPlug/IPlugParameter.h (blob 6dc038dc401529daccedd083d87e063df123c7f2). Native host behavior is still untested.
+- After learning is armed, edits to saturation character, peak ceiling or peak algorithm trigger the existing manual protection; selecting these settings before fresh learning remains allowed. Explicit style/intensity/relearn actions can deliberately rearm. Output trim, master mix, makeup and saturation oversampling remain independent of learned controls.
+- Explicit Apply rejects a cached proposal if a new manual/fixed focus cut was added after capture. Existing manual cuts remain preserved. Cancel invalidates cached recommendations without changing live compression parameters.
+
+## Tests
+
+GCC C++17 standalone CMake build, Release with -O2 -UNDEBUG: all 93 registered tests passed (171.09 s). The full run included the revised rolling capture, overlap gating and host-constrained review; the final added color/limiter and new-focus protection cases were then separately rebuilt and passed in the optimized UI contract executable together with R085. The R085 test covers rolling chronology, capacity, discontinuity after full capture, rejecting warmup-only/disjoint triggers, and accepting sparse overlapping triggers at 8, 44.1, 48, 96 and 192 kHz. R083 comparative matrix reran successfully as part of CTest. No native Windows VST3 build, host-level automation or subjective listening was performed. See R084_INTEGRATION.md for previous native and performance caveats, including legacy normalized AppliedDynamics automation.

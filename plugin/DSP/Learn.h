@@ -7,14 +7,14 @@ namespace mb4 {
 // 20 ms non-overlapping windows. 8 seconds of processed audio, no FFT or
 // allocations on the audio thread. Statistics use the actual detector filters.
 constexpr int LearnWindows=400;
-struct LearnWindow { Quad main{},side{},peak{},focusPeak{}; double mainPeak=0,sidePeak=0; Quad narrowPeak{},mainBandPeak{}; bool narrowMeasured=false,mainPeakMeasured=false; };
+struct LearnWindow { Quad main{},side{},peak{},focusPeak{}; double mainPeak=0,sidePeak=0; Quad narrowPeak{},mainBandPeak{}; bool narrowMeasured=false,mainPeakMeasured=false; Quad mainLinkedPower{}; bool linkedPowerMeasured=false; };
 struct LearnData { unsigned token=0; bool disconnected=false; std::array<LearnWindow,LearnWindows> windows{}; };
 struct FocusGuess { double hz=0,q=3,depth=6,width=0; bool broadBass=false,combined=false,moving=false; double threshold=1.; };
 using FocusPlan=std::array<FocusGuess,4>;
 enum class SignalKind { Unknown, ShortHits, SustainedLow, MidrangePhrases, MixedBed, Steady };
 struct SignalCharacter { SignalKind kind=SignalKind::Unknown; double duty=0,strongDuty=0,medianRunMs=0,intervalMs=0,crest=0,spread=0,lowShare=0,midShare=0,highShare=0,spectralCoverage=0; bool spectral=false; };
 inline const char* signalKindName(SignalKind k){switch(k){case SignalKind::ShortHits:return "Short hits";case SignalKind::SustainedLow:return "Sustained low end";case SignalKind::MidrangePhrases:return "Midrange phrases";case SignalKind::MixedBed:return "Mixed / layered";case SignalKind::Steady:return "Steady";default:return "Uncertain";}}
-struct GuessBand { FocusGuess focus{}; bool selected=false; double threshold=-18,ratio=1,attack=10,release=100,knee=6,range=0,overlap=0,peak=-120,glue=0,autoMakeup=0,mix=1.,warmth=0.; int source=ExternalBand; SignalCharacter character{}; double detectorPeak=-120., detectorCorrection=0.; bool detectorCalibrated=false,wide=false; };
+struct GuessBand { FocusGuess focus{}; bool selected=false; double threshold=-18,ratio=1,attack=10,release=100,knee=6,range=0,overlap=0,peak=-120,glue=0,autoMakeup=0,mix=1.,warmth=0.; int source=ExternalBand; SignalCharacter character{}; double detectorPeak=-120., detectorCorrection=0.; bool detectorCalibrated=false,wide=false; double learnedLiftScale=1.; };
 enum class GuessStatus { NoSignal, NoOverlap, Ready };
 struct Guess { GuessStatus status=GuessStatus::NoSignal; std::array<GuessBand,4> bands{}; int activeWindows=0; bool transient=false; std::array<double,2> peakHz{}; int peakCount=0; };
 // Single UI producer of requests, audio producer of result, single UI consumer.
@@ -49,8 +49,8 @@ public:
     return true;
   }
   bool capturing()const{return active!=0&&!finished&&request.load(std::memory_order_relaxed)==active;} // audio-thread only, after successful beginBlock
-  void push(const AnalysisSample& s){if(!capturing())return;for(int i=0;i<4;++i){window.main[i]+=s.mainPower[i];window.side[i]+=s.sidePower[i];window.peak[i]=std::max(window.peak[i],s.sidePeak[i]);window.focusPeak[i]=std::max(window.focusPeak[i],s.focusPeak[i]);if(s.mainPeakMeasured)window.mainBandPeak[i]=std::max(window.mainBandPeak[i],s.mainBandPeak[i]);}window.mainPeakMeasured|=s.mainPeakMeasured;if(s.narrowMeasured){window.narrowMeasured=true;for(int i=0;i<4;++i)window.narrowPeak[i]=std::max(window.narrowPeak[i],s.narrowPeak[i]);}window.mainPeak=std::max(window.mainPeak,s.mainPeak);window.sidePeak=std::max(window.sidePeak,s.fullSidePeak);
-    if(++frames==windowSize){for(int i=0;i<4;++i){window.main[i]/=frames;window.side[i]/=frames;}capture.windows[pos++]=window;window={};frames=0;progress.store(unsigned(pos),std::memory_order_relaxed);if(pos==LearnWindows){finished=true;if(!ready.load(std::memory_order_acquire)){mailbox=capture;published=true;ready.store(true,std::memory_order_release);}}}
+  void push(const AnalysisSample& s){if(!capturing())return;for(int i=0;i<4;++i){window.main[i]+=s.mainPower[i];window.mainLinkedPower[i]+=s.mainLinkedPower[i];window.side[i]+=s.sidePower[i];window.peak[i]=std::max(window.peak[i],s.sidePeak[i]);window.focusPeak[i]=std::max(window.focusPeak[i],s.focusPeak[i]);if(s.mainPeakMeasured)window.mainBandPeak[i]=std::max(window.mainBandPeak[i],s.mainBandPeak[i]);}window.mainPeakMeasured|=s.mainPeakMeasured;window.linkedPowerMeasured|=s.linkedPowerMeasured;if(s.narrowMeasured){window.narrowMeasured=true;for(int i=0;i<4;++i)window.narrowPeak[i]=std::max(window.narrowPeak[i],s.narrowPeak[i]);}window.mainPeak=std::max(window.mainPeak,s.mainPeak);window.sidePeak=std::max(window.sidePeak,s.fullSidePeak);
+    if(++frames==windowSize){for(int i=0;i<4;++i){window.main[i]/=frames;window.mainLinkedPower[i]/=frames;window.side[i]/=frames;}capture.windows[pos++]=window;window={};frames=0;progress.store(unsigned(pos),std::memory_order_relaxed);if(pos==LearnWindows){finished=true;if(!ready.load(std::memory_order_acquire)){mailbox=capture;published=true;ready.store(true,std::memory_order_release);}}}
   }
   bool take(LearnData& out){if(!ready.load(std::memory_order_acquire))return false;out=mailbox;ready.store(false,std::memory_order_release);return true;}
 };
@@ -242,6 +242,14 @@ inline Guess recommend(const LearnData& d,const PeakProfile* profile=nullptr,con
     auto& q=g.bands[b];q.selected=true;q.overlap=scores[b];q.peak=quantile(peaks,n,.70);
     const double duration=quantile(runs,nr,.5), spacing=ng?quantile(gaps,ng,.5):180.;
     const double crest=10*std::log10(std::max(1.,peakPower/std::max(meanPower,1e-18)));
+    q.character.kind=g.transient?SignalKind::ShortHits:SignalKind::MixedBed;
+    q.character.crest=std::clamp(crest,0.,40.);
+    q.character.medianRunMs=duration;
+    q.character.intervalMs=ng?duration+spacing:0.;
+    q.character.duty=std::clamp(double(n)/LearnWindows,0.,1.);
+    double triggerOnMs=0.;for(int i=0;i<nr;++i)triggerOnMs+=runs[i];
+    q.character.strongDuty=std::clamp(triggerOnMs/(20.*LearnWindows),0.,1.);
+    q.character.spread=std::max(0.,q.peak-quantile(peaks,n,.30));
     const double weight=std::clamp(scores[b]/strongest,0.,1.);const double desired=g.transient?(dominant[b]?6.+6.*weight:2.+6.*weight):2.+5.*weight;
     q.source=full?ExternalFull:ExternalBand;q.ratio=std::round(((g.transient?4.:2.5)+(g.transient?4.:2.)*weight)*10)/10.;q.knee=g.transient?2.:6.;q.range=std::round((desired+4.)*10)/10.;
     q.threshold=std::clamp(std::round((q.peak-desired/(1.-1./q.ratio))*10)/10.,-60.,0.);
@@ -323,37 +331,45 @@ inline FocusPlan planFocus(const PeakProfile& p,const Guess& g,const std::array<
 inline void calibrateFocus(Guess& g,const LearnData& d,const FocusPlan& plan,int count,bool independent=false){
   for(int b=0;b<count;++b){auto& q=g.bands[b];q.focus={};if(!q.selected||plan[b].hz<=0)continue;std::array<double,LearnWindows> peaks{};int n=0;double top=0;for(auto& w:d.windows)top=std::max(top,w.focusPeak[b]);const double gate=std::max(amp(-65),top*.1);for(auto& w:d.windows)if(w.focusPeak[b]>=gate&&w.mainPeak>=amp(-75))peaks[n++]=db(w.focusPeak[b]);if(n<10)continue;const double level=quantile(peaks,n,plan[b].moving?.35:.70);const double threshold=std::clamp(std::round((level-plan[b].depth/(1.-1./q.ratio))*10)/10.,minThreshold,0.);if(level<=threshold)continue;q.focus=plan[b];if(independent){q.focus.threshold=threshold;}else q.threshold=std::min(q.threshold,threshold);}
 }
-enum class Strength { Light=0, Moderate=1, Aggressive=2, Heavy=3 };
+// Append only: the four existing preference IDs retain their meaning.
+enum class Strength { Light=0, Moderate=1, Aggressive=2, Heavy=3, HeavyPlus=4 };
+inline constexpr int strengthCount=5;
+inline int strengthRank(Strength s){return std::clamp(int(s),0,strengthCount-1);}
+// Named models use an evenly spaced wet-reduction multiplier. The original
+// Adaptive sidechain depth policy is deliberately retained for its first four IDs.
+inline double modelStrengthFactor(Strength s){return .55+.45*strengthRank(s);}
+inline double namedSideStrength(Strength s){return .5+.5*strengthRank(s);}
+
 inline double legacyDetailRecommendation(const GuessBand& b,Strength s){
   if(!b.selected||b.source>=ExternalBand)return 0.;
   double a=0.;switch(b.character.kind){case SignalKind::MidrangePhrases:a=.48;break;case SignalKind::MixedBed:a=.28;break;case SignalKind::ShortHits:a=.20;break;case SignalKind::SustainedLow:a=.22;break;default:return 0.;}
-  const double scale=s==Strength::Light?.55:s==Strength::Aggressive?1.25:s==Strength::Heavy?1.5:1.;
+  const double scale=s==Strength::Light?.55:s==Strength::Aggressive?1.25:s==Strength::Heavy?1.5:s==Strength::HeavyPlus?1.75:1.;
   return std::min(.65,a*scale);
 }
 inline double detailRecommendation(const GuessBand& b,Strength s){
   if(!b.selected||b.source>=ExternalBand)return 0.;
-  const int m=std::clamp(int(s),0,3);
+  const int m=strengthRank(s);
   const double original=legacyDetailRecommendation(b,s);
   // Measured, occupied bands still benefit from Lift without a confident role.
-  constexpr double floor[]={.16,.27,.39,.52};
+  constexpr double floor[]={.16,.27,.39,.52,.62};
   const double presence=b.character.kind==SignalKind::Steady?.8:1.;
   return std::min(.65,std::max(original,floor[m]*presence));
 }
 inline double externalDetailRecommendation(const GuessBand& main,Strength s){
   return .55*legacyDetailRecommendation(main,s);
 }
-inline double strengthFactor(Strength s){return s==Strength::Light?.50:s==Strength::Heavy?2.75:s==Strength::Aggressive?1.60:1.;}
+inline double strengthFactor(Strength s){return s==Strength::Light?.50:s==Strength::HeavyPlus?3.20:s==Strength::Heavy?2.75:s==Strength::Aggressive?1.60:1.;}
 inline double strengthCeilingScale(Strength s){return s==Strength::Heavy?2.75/3.:s==Strength::Aggressive?1.60/1.75:1.;}
-inline void adjustStrength(Guess& g, Strength s){
-  if(s==Strength::Moderate)return;const double f=strengthFactor(s);
+inline void adjustStrength(Guess& g, Strength s,bool named=false){
+  if(s==Strength::Moderate)return;const double f=named?namedSideStrength(s):strengthFactor(s);
   for(auto& b:g.bands){if(!b.selected)continue;
     const double target=std::max(0.,(b.peak-b.threshold)*(1.-1./b.ratio))*f;
     b.ratio=std::clamp(1.+(b.ratio-1.)*f,1.1,20.);
     b.threshold=std::clamp(b.peak-target/(1.-1./b.ratio),minThreshold,0.);
-    b.range=std::clamp(b.range*f,0.,maxRange*strengthCeilingScale(s));
+    b.range=std::clamp(b.range*f,0.,maxRange*(named?1.:strengthCeilingScale(s)));
   }
 }
-inline void adjustFocusStrength(FocusPlan& plan,Strength s){for(auto& f:plan)if(f.hz>0){f.depth=std::min((f.broadBass?66.:maxFocusDepth)*strengthCeilingScale(s),f.depth*strengthFactor(s));if(f.width>0){f.width=std::clamp(f.width*(f.combined?(s==Strength::Heavy?1.15:1.):(s==Strength::Light?.65:s==Strength::Heavy?1.15:s==Strength::Aggressive?1.:.85)),0.,maxFocusWidth);if(f.combined||f.moving){const double r=std::exp2(f.width*.5);f.q=std::clamp(std::min(f.q,std::floor(20./(r-1./r))/20.),.35,12.);}}}}
+inline void adjustFocusStrength(FocusPlan& plan,Strength s,bool named=false){for(auto& f:plan)if(f.hz>0){f.depth=std::min((f.broadBass?66.:maxFocusDepth)*(named?1.:strengthCeilingScale(s)),f.depth*(named?namedSideStrength(s):strengthFactor(s)));if(f.width>0){f.width=std::clamp(f.width*(f.combined?((s==Strength::Heavy||s==Strength::HeavyPlus)?1.15:1.):(s==Strength::Light?.65:(s==Strength::Heavy||s==Strength::HeavyPlus)?1.15:s==Strength::Aggressive?1.:.85)),0.,maxFocusWidth);if(f.combined||f.moving){const double r=std::exp2(f.width*.5);f.q=std::clamp(std::min(f.q,std::floor(20./(r-1./r))/20.),.35,12.);}}}}
 // Internal compression is about dynamics, not carving space for another
 // track. Keep the external overlap/ducking strength policy independent.
 struct InternalDynamicsProfile {
@@ -589,8 +605,8 @@ inline double recommendedDetectorHP(bool internal,Instrument main,Instrument tri
 }
 inline bool drumHit(Instrument i){return i==Instrument::Kick||i==Instrument::Snare||i==Instrument::Toms;}
 inline bool sustainedInstrument(Instrument i){return i==Instrument::Cello||i==Instrument::Strings||i==Instrument::Pad||i==Instrument::Bass;}
-inline double strengthTiming(Strength s){return s==Strength::Light?1.12:s==Strength::Aggressive?.85:s==Strength::Heavy?.70:1.;}
-inline double strengthRatio(Strength s){return s==Strength::Light?.68:s==Strength::Aggressive?1.4:s==Strength::Heavy?1.85:1.;}
+inline double strengthTiming(Strength s){return s==Strength::Light?1.12:s==Strength::Aggressive?.85:s==Strength::Heavy?.70:s==Strength::HeavyPlus?.60:1.;}
+inline double strengthRatio(Strength s){return s==Strength::Light?.68:s==Strength::Aggressive?1.4:s==Strength::Heavy?1.85:s==Strength::HeavyPlus?2.10:1.;}
 inline void guideInternal(Guess& g,Instrument main,Strength strength){
   if(main==Instrument::Auto||g.status!=GuessStatus::Ready)return;
   const auto& p=instrumentPolicy(main);
@@ -619,14 +635,14 @@ inline void guideInternal(Guess& g,Instrument main,Strength strength){
     q.warmth=std::clamp(q.warmth*blendHint(1.,p.warmth,w),0.,.70);
   }
 }
-// Internal Aggressive now starts from the former Heavy acoustic calibration.
-inline Strength internalCalibrationStrength(Strength s){return s==Strength::Aggressive?Strength::Heavy:s;}
+// The new fifth level uses the strongest acoustic calibration; no Aggressive-to-Heavy jump.
+inline Strength internalCalibrationStrength(Strength s){return s==Strength::HeavyPlus?Strength::Heavy:s;}
 // Production-only internal strength refinement, after acoustic profiling and
 // optional instrument hints. External overlap policy and measured roles stay
 // intact. Increase the wet target, rather than forcing a threshold preset.
 inline void strengthenInternal(Guess& g,Strength strength){
   if(g.status!=GuessStatus::Ready)return;
-  const int m=strength==Strength::Heavy?4:strength==Strength::Aggressive?3:std::clamp(int(strength),0,1);
+  const int m=strengthRank(strength);
   constexpr double scale[]={1.28,1.65,2.25,3.1,4.1},extra[]={.18,.45,1.0,2.0,3.0};
   constexpr double ratioScale[]={1.08,1.18,1.45,1.8,2.6},wetExtra[]={.03,.06,.10,.15,.20};
   constexpr double recoveryScale[]={.95,.80,.55,.32,.18};
@@ -740,11 +756,11 @@ inline void coordinateExternalBudget(Guess& core,Guess& extras,int count){
 // a single linear dry/wet blend at the planned wet depth; cascaded focus and
 // spectral filters have different phase responses, so it is not a guarantee
 // of frequency-by-frequency attenuation. OutputReview renders the actual path.
-inline void recommendExternalMix(Guess& core,const Guess& extras,Instrument main,Instrument side,Strength strength,int count){
+inline void recommendExternalMix(Guess& core,const Guess& extras,Instrument main,Instrument side,Strength strength,int count,bool named=false){
   if(core.status!=GuessStatus::Ready)return;
-  const int mode=std::clamp(int(strength),0,3);
-  constexpr std::array<double,4> base{.72,.80,.91,.98};
-  constexpr std::array<double,4> retain{.65,.75,.86,.96};
+  const int mode=strengthRank(strength);
+  constexpr std::array<double,5> base{.72,.80,.87,.94,.99};
+  const auto retain=named?std::array<double,5>{.65,.75,.83,.91,.99}:std::array<double,5>{.65,.75,.86,.96,.99};
   double strongest=0.;for(int b=0;b<std::clamp(count,1,4);++b)if(core.bands[b].selected)strongest=std::max(strongest,core.bands[b].overlap);
   for(int b=0;b<std::clamp(count,1,4);++b){auto& q=core.bands[b];const auto& e=extras.bands[b];
     if(!q.selected||q.source<ExternalBand)continue;
@@ -769,14 +785,17 @@ inline void recommendExternalMix(Guess& core,const Guess& extras,Instrument main
 }
 // No automatic overwrite if the user/host changed parameters during learning.
 template<size_t N> inline bool unchanged(const std::array<double,N>& a,const std::array<double,N>& b){for(size_t i=0;i<N;++i)if(std::abs(a[i]-b[i])>1e-8)return false;return true;}
-// Styles are measured-audio recommendation policies, not hardware circuit models.
+// Styles are measured-audio recommendation policies with model-specific DSP envelopes.
+// They are inspired by compressor families, not circuit-level hardware replicas.
 enum class CompressionFlavor { Adaptive, FET, Limiting, Downward, Upward, Parallel, VCA, Optical, VariableMu, Tape, TrueLimiting };
 inline constexpr int compressionStyleCount=11;
 inline constexpr std::array<const char*,compressionStyleCount> compressionStyleNames{{"Adaptive multiband","1176 / FET-inspired","Sample-peak limiter","Downward","Upward / detail","Parallel / punch","VCA bus","Optical-inspired","Variable-mu-inspired","Vintage tape-inspired","True-peak limiter"}};
+// UI order is separate from persisted style IDs. Never reorder the enum.
+inline constexpr std::array<int,compressionStyleCount> compressionStyleMenuOrder{{0,1,3,4,5,6,7,8,9,2,10}};
 inline CompressionFlavor compressionFlavor(int i){return CompressionFlavor(std::clamp(i,0,compressionStyleCount-1));}
 inline bool limitingStyle(CompressionFlavor f){return f==CompressionFlavor::Limiting||f==CompressionFlavor::TrueLimiting;}
 inline int preferredStyleBands(CompressionFlavor f){switch(f){case CompressionFlavor::Adaptive:return 0;case CompressionFlavor::Upward:case CompressionFlavor::Downward:return 4;case CompressionFlavor::Parallel:case CompressionFlavor::Tape:return 2;default:return 1;}}
-inline int styleResponse(CompressionFlavor f){return f==CompressionFlavor::Optical?OpticalResponse:f==CompressionFlavor::VariableMu?MuResponse:StandardResponse;}
+inline int styleResponse(CompressionFlavor f){switch(f){case CompressionFlavor::FET:return FetResponse;case CompressionFlavor::VCA:return VcaResponse;case CompressionFlavor::Tape:return TapeResponse;case CompressionFlavor::Optical:return OpticalResponse;case CompressionFlavor::VariableMu:return MuResponse;case CompressionFlavor::Parallel:return ParallelResponse;case CompressionFlavor::Upward:return UpwardResponse;default:return StandardResponse;}}
 inline int styleColor(CompressionFlavor f,int current){switch(f){case CompressionFlavor::Adaptive:return current;case CompressionFlavor::Optical:case CompressionFlavor::VariableMu:return TubeColor;case CompressionFlavor::Tape:return TapeColor;case CompressionFlavor::FET:return TransformerColor;default:return OriginalColor;}}
 inline bool styleRms(CompressionFlavor f){return f==CompressionFlavor::Optical||f==CompressionFlavor::VariableMu||f==CompressionFlavor::Tape;}
 inline double styleThreshold(double ref,double target,double ratio,double knee,double range,CompressionFlavor f){
@@ -785,40 +804,265 @@ inline double styleThreshold(double ref,double target,double ratio,double knee,d
 }
 inline double styledDetail(const GuessBand& q,Strength intensity,CompressionFlavor f){
   if(!q.selected||q.source>=ExternalBand)return 0.;
-  const int m=int(intensity);const double base=detailRecommendation(q,intensity);
-  switch(f){case CompressionFlavor::Upward:return std::array<double,4>{.38,.60,.82,1.}[m];case CompressionFlavor::Downward:case CompressionFlavor::Limiting:case CompressionFlavor::TrueLimiting:return 0.;case CompressionFlavor::Parallel:return 0.;case CompressionFlavor::Optical:case CompressionFlavor::VariableMu:case CompressionFlavor::Tape:return base*.20;case CompressionFlavor::VCA:case CompressionFlavor::FET:return base*.15;default:return base;}
+  const int m=strengthRank(intensity);const double base=detailRecommendation(q,intensity);
+  const double motion=std::clamp(q.character.spread/16.,0.,1.);
+  switch(f){
+    case CompressionFlavor::Upward:{
+      const auto& c=q.character;
+      const double need=c.kind==SignalKind::Unknown?1.28:.55+.55*motion+.12*std::clamp(c.crest/18.,0.,1.);
+      return std::clamp((.36+.14*m)*need*q.learnedLiftScale,0.,1.);
+    }
+    case CompressionFlavor::Downward:case CompressionFlavor::Limiting:case CompressionFlavor::TrueLimiting:case CompressionFlavor::Parallel:return 0.;
+    case CompressionFlavor::Optical:case CompressionFlavor::VariableMu:case CompressionFlavor::Tape:return base*.20;
+    case CompressionFlavor::VCA:case CompressionFlavor::FET:return base*.15;
+    default:return base;
+  }
 }
-inline void applyCompressionFlavor(Guess& g,Strength intensity,CompressionFlavor f,bool external){
+// Named styles start with a Moderate measured recommendation, not an already
+// intensified Adaptive guess. Each style constrains the response to its own
+// sonic family, while duration, crest, spread and the measured reduction set
+// the actual result. The style is not a preset that replaces those features.
+// Only downward gain-control families have a separate external response.
+// Upward detail and limiter output stages must not be driven by an unrelated
+// sidechain signal. Adaptive/Downward retain their legacy external envelope.
+inline int sideStyleResponse(CompressionFlavor f){const int r=styleResponse(f);return r==UpwardResponse?StandardResponse:r;}
+inline void applyCompressionFlavor(Guess& g,Strength intensity,CompressionFlavor f,bool external,const Guess* main=nullptr){
   if(f==CompressionFlavor::Adaptive||g.status!=GuessStatus::Ready)return;
-  const int m=int(intensity);
-  for(auto& q:g.bands){if(!q.selected)continue;
-    // Sidechain retains measured frequency conflicts, range and blend. Styles
-    // influence response timing only, not whether another instrument needs space.
+  const int m=strengthRank(intensity);const double force=modelStrengthFactor(intensity);
+  for(int b=0;b<4;++b){auto& q=g.bands[b];if(!q.selected)continue;
+    const auto& c=q.character;
+    const bool hit=c.kind==SignalKind::ShortHits||(external&&g.transient);
+    const double crest=std::clamp(c.crest/18.,0.,1.);
+    const double spread=std::clamp(c.spread/16.,0.,1.);
+    const double transient=std::clamp(.55*crest+.25*spread+(hit?.20:0.),0.,1.);
+    const double attack=std::clamp(q.attack,.1,200.);
+    const double release=std::clamp(q.release,5.,1000.);
+    const double motion=.75+.25*transient;
+    // Preserve measured threshold reference, then refit the selected style's law.
     const double oldRef=q.peak+(q.wide?0.:q.detectorCorrection);
     const double reduction=std::max(0.,-curve(oldRef,q.threshold,q.ratio,q.knee,q.range));
-    double target=reduction;
+    double target=reduction*force, cap=2.5+2.*m;
+    // Main-program transient preservation matters even during external ducking.
+    // The trigger still determines the attack/recovery and overlap budget.
+    double protect=1.;
+    if(external&&main&&main->bands[b].selected){const auto& mc=main->bands[b].character;protect=1.+.18*std::clamp(mc.crest/18.,0.,1.)+(mc.kind==SignalKind::ShortHits?.12:0.);}
     switch(f){
-      case CompressionFlavor::FET:q.attack=std::array<double,4>{.8,.5,.25,.1}[m];q.release=std::array<double,4>{120,95,70,50}[m];if(!external){q.ratio=std::array<double,4>{4,4,8,20}[m];q.knee=2.;q.warmth=std::max(q.warmth,.12+.10*m);q.autoMakeup*=.35;q.glue=0.;q.mix=1.;}break;
-      case CompressionFlavor::TrueLimiting:case CompressionFlavor::Limiting:q.attack=.1;q.release=std::array<double,4>{100,85,65,50}[m];if(!external){q.ratio=20.;q.knee=1.;q.mix=1.;q.glue=0.;q.autoMakeup=0.;q.warmth=0.;}break;
-      case CompressionFlavor::Downward:if(!external){q.glue=q.autoMakeup=q.warmth=0.;q.mix=1.;}break;
-      case CompressionFlavor::Upward:if(!external){q.ratio=1.;q.range=0.;q.glue=q.autoMakeup=q.warmth=0.;q.mix=1.;q.focus={};}break;
-      case CompressionFlavor::Parallel:q.attack=std::array<double,4>{10,6,3,1}[m];q.release=std::array<double,4>{150,120,90,65}[m];if(!external){q.ratio=std::array<double,4>{4,6,10,16}[m];q.mix=std::array<double,4>{.28,.45,.62,.78}[m];target=std::max(target, std::array<double,4>{4,8,15,24}[m]);q.autoMakeup=0.;q.glue=0.;q.warmth=0.;}break;
-      case CompressionFlavor::VCA:q.attack=std::array<double,4>{30,20,10,5}[m];q.release=std::array<double,4>{180,140,100,80}[m];if(!external){q.ratio=std::array<double,4>{1.5,2,4,8}[m];q.knee=6.;q.glue=0.;q.warmth*=.15;q.autoMakeup*=.25;q.mix=1.;target=std::min(std::max(target*.75,1.),std::array<double,4>{2.,4.,8.,14.}[m]);}break;
-      case CompressionFlavor::Optical:q.attack=std::array<double,4>{35,25,18,10}[m];q.release=std::array<double,4>{500,400,320,250}[m];if(!external){q.ratio=std::array<double,4>{2,3,4,6}[m];q.knee=16.;q.autoMakeup=std::min(q.autoMakeup,.25);q.glue=0.;q.mix=1.;q.warmth=std::max(.10,q.warmth*.55);target=std::min(target*.8,std::array<double,4>{3.,6.,10.,16.}[m]);}break;
-      case CompressionFlavor::VariableMu:q.attack=std::array<double,4>{40,30,20,12}[m];q.release=std::array<double,4>{450,350,250,180}[m];if(!external){q.ratio=std::array<double,4>{1.5,2,3.5,6}[m];q.knee=22.;q.warmth=std::max(q.warmth,.15+.08*m);q.glue=0.;q.autoMakeup*=.4;q.mix=1.;target=std::min(target*.8,std::array<double,4>{2.,4.,7.,10.}[m]);}break;
-      case CompressionFlavor::Tape:q.attack=std::array<double,4>{20,12,6,3}[m];q.release=std::array<double,4>{220,170,120,90}[m];if(!external){q.ratio=std::array<double,4>{1.5,2,3,5}[m];q.knee=20.;q.warmth=std::max(q.warmth,.25+.14*m);q.glue=0.;q.autoMakeup*=.25;q.mix=1.;target=std::min(target*.65,std::array<double,4>{2.,4.,7.,12.}[m]);}break;
+      case CompressionFlavor::FET:
+        q.attack=std::clamp((.12+.055*attack)*(1.-.35*transient)/(1.+.075*m),.1,.8);
+        q.release=std::clamp(release*(.62+.30*(1.-transient))/(1.+.06*m),50.,450.);
+        if(!external){q.ratio=std::clamp(3.4+.6*m+2.*transient,4.,9.);q.knee=1.5+2.*(1.-transient);q.warmth=std::clamp(q.warmth*.36+.07+.07*transient+.025*m,0.,.42);q.autoMakeup*=.35;q.glue=0.;q.mix=1.;target*=motion;cap=2.5+2.*m;}break;
+      case CompressionFlavor::Limiting:case CompressionFlavor::TrueLimiting:
+        q.attack=.1;q.release=std::clamp(release*(.50+.35*(1.-transient))/(1.+.05*m),35.,220.);
+        if(!external){q.ratio=20.;q.knee=1.;q.mix=1.;q.glue=0.;q.autoMakeup=0.;q.warmth=0.;cap=3.+2.5*m;}break;
+      case CompressionFlavor::Downward:
+        if(!external){q.ratio=std::clamp(1.+(q.ratio-1.)*std::sqrt(force),1.1,12.);q.glue=q.autoMakeup=q.warmth=0.;q.mix=1.;cap=2.5+2.*m;}break;
+      case CompressionFlavor::Upward:
+        if(!external){
+          // Lift threshold is an RMS reference below the measured loud peaks.
+          // Preserve headroom and keep the loud part of a phrase unchanged.
+          q.threshold=std::clamp(q.peak-std::clamp(c.crest+2.+.25*c.spread,5.,20.)+1.25*m,-65.,-12.);
+          q.attack=std::clamp(attack*.35,2.,18.);
+          q.release=std::clamp(release*(.8+.55*transient),65.,350.);
+          if(c.intervalMs>0.)q.release=std::clamp(.65*q.release+.35*c.intervalMs*.45,65.,350.);
+          q.ratio=1.;q.range=0.;q.glue=q.autoMakeup=q.warmth=0.;q.mix=1.;q.focus={};
+        }break;
+      case CompressionFlavor::Parallel:
+        q.attack=std::clamp(attack*(.24+.13*transient),1.,14.);q.release=std::clamp(release*(.72+.18*(1.-transient)),45.,250.);
+        if(!external){
+          if(hit)q.attack=std::max(q.attack,3.+3.*transient);
+          if(c.intervalMs>0.){
+            const double gap=std::max(0.,c.intervalMs-std::max(c.medianRunMs,q.attack));
+            q.release=std::clamp(.45*q.release+.55*gap*.55,35.,250.);
+          }
+          q.ratio=std::clamp(3.5+1.2*m+2.*transient,4.,12.);q.knee=4.+3.*(1.-transient);
+          // Preserve a substantial dry path, especially for percussive material.
+          q.mix=std::clamp(.26+.085*m+.09*(1.-transient),.24,.70);
+          target*=1.45*(.78+.22*std::max(spread,transient));cap=5.+2.3*m;
+          q.autoMakeup=0.;q.glue=0.;q.warmth=0.;
+        }break;
+      case CompressionFlavor::VCA:
+        q.attack=std::clamp(attack*(.78+.25*transient)/(1.+.05*m),3.,30.);q.release=std::clamp(release*(.80+.20*(1.-transient)),60.,350.);
+        if(!external){
+          // Bus compression follows the body of a rhythmic event rather than
+          // shaving its leading edge. For regular events, release tracks the
+          // measured gap; the VCA reservoir handles sustained passages.
+          if(hit)q.attack=std::clamp(std::max(q.attack,12.+8.*transient),12.,30.);
+          if(c.intervalMs>0.){
+            const double gap=std::max(0.,c.intervalMs-std::max(c.medianRunMs,q.attack));
+            q.release=std::clamp(.40*q.release+.60*gap*.55,45.,350.);
+          }
+          q.ratio=std::clamp(1.45+.42*m+.65*transient,1.5,4.5);
+          q.knee=5.+4.*(1.-transient);q.glue=0.;q.warmth*=.08;q.autoMakeup*=.25;q.mix=1.;
+          // Even material should not be compressed as much as a dynamic bus.
+          target*=.85*(.65+.35*std::max(spread,transient));cap=1.6+1.3*m;
+        }break;
+      case CompressionFlavor::Optical:
+        q.attack=std::clamp(attack*(.48+.25*transient),7.,32.);q.release=std::clamp(release*(2.0+.65*(1.-transient)),220.,850.);
+        if(!external){
+          // Optical memory already prolongs recovery for sustained signals;
+          // avoid adding an excessively long nominal release on top of it.
+          const double held=std::clamp(c.medianRunMs/600.,0.,1.);
+          const double occupancy=std::clamp(c.strongDuty,0.,1.);
+          q.attack=std::clamp(q.attack*(1.+.3*transient-.12*held),7.,32.);
+          q.release=std::clamp(release*(1.25+.45*held+.25*occupancy),120.,550.);
+          if(c.intervalMs>0.){
+            const double gap=std::max(0.,c.intervalMs-std::max(c.medianRunMs,q.attack));
+            q.release=std::clamp(.65*q.release+.35*gap*.70,120.,550.);
+          }
+          q.ratio=std::clamp(1.8+.43*m+.8*spread+.25*held,1.8,4.8);
+          q.knee=14.+5.*(1.-transient);q.autoMakeup=std::min(q.autoMakeup,.30);q.glue=0.;q.mix=1.;
+          q.warmth=std::clamp(q.warmth*.45+.04,.05,.35);
+          // Level phrases, not already-even tones or isolated peaks. Keep the
+          // intensity multiplier separate from measured envelope occupancy.
+          const double need=.70+.30*std::max(spread,held);target*=.86*need;cap=(2.2+1.45*m)*need;
+        }break;
+      case CompressionFlavor::VariableMu:
+        q.attack=std::clamp(attack*(1.12+.35*transient),12.,60.);q.release=std::clamp(release*(1.7+.65*(1.-transient)),180.,800.);
+        if(!external){
+          const double held=std::clamp(c.medianRunMs/600.,0.,1.);
+          const double duty=std::clamp(c.strongDuty,0.,1.);
+          // Bias memory is already slow under high drive. Shorten the nominal
+          // RC release for closely spaced phrases instead of accumulating GR.
+          q.release=std::clamp(release*(1.15+.48*held+.18*duty),90.,480.);
+          if(c.intervalMs>0.){
+            const double gap=std::max(0.,c.intervalMs-std::max(c.medianRunMs,q.attack));
+            q.release=std::clamp(.55*q.release+.45*gap*.55,90.,480.);
+          }
+          if(hit)q.attack=std::max(q.attack,20.);
+          q.ratio=std::clamp(1.6+.48*m+.8*spread+.25*held,1.6,5.);
+          q.knee=18.+5.*(1.-transient);q.glue=0.;q.autoMakeup*=.4;q.mix=1.;
+          // Fixed headroom coloration is level dependent. Keep the wet color
+          // amount modest on bright transient sources and already-hot signals.
+          const double headroom=std::clamp((-q.peak+3.)/24.,.45,1.);
+          q.warmth=std::clamp((q.warmth*.5+.08+.024*m)*(.8+.2*headroom)*(1.-.25*transient),0.,.42);
+          const double need=.65+.35*std::max(spread,transient);
+          target*=.8*need;cap=(1.8+1.4*m)*need;
+        }break;
+      case CompressionFlavor::Tape:
+        q.attack=std::clamp(attack*(.55+.2*transient),4.,30.);q.release=std::clamp(release*(1.12+.42*(1.-transient)),75.,500.);
+        if(!external){
+          const double held=std::clamp(c.medianRunMs/500.,0.,1.);
+          const double duty=std::clamp(c.strongDuty,0.,1.);
+          q.attack=std::clamp(attack*(.55+.35*transient),4.,30.);
+          q.release=std::clamp(release*(.92+.30*held+.15*duty),60.,400.);
+          if(c.intervalMs>0.){
+            const double gap=std::max(0.,c.intervalMs-std::max(c.medianRunMs,q.attack));
+            q.release=std::clamp(.60*q.release+.40*gap*.60,60.,400.);
+          }
+          q.ratio=std::clamp(1.4+.38*m+.6*spread,1.4,4.);q.knee=17.+6.*(1.-transient);
+          // Hot/bright material already excites the saturation and head-loss
+          // stages. Reduce learned drive, but leave manual Warmth unrestricted.
+          const double hot=std::clamp((q.peak+18.)/18.,0.,1.);
+          const double bright=std::clamp(c.highShare,0.,1.);
+          q.warmth=std::clamp((q.warmth*.65+.16+.035*m)*(1.-.35*hot)*(1.-.30*bright),0.,.55);
+          q.glue=0.;q.autoMakeup*=.25;q.mix=1.;
+          const double need=.70+.30*std::max(spread,transient);
+          target*=.75*need;cap=(1.8+1.5*m)*need;
+        }break;
       default:break;
     }
-    if(external)continue;
-    q.source=InternalBand;q.wide=true;q.detectorCorrection=0.;
-    if(f!=CompressionFlavor::Upward){
-      q.range=std::clamp(std::max(q.range,target*1.2),.1,maxRange);
-      if(f==CompressionFlavor::VariableMu)q.range=std::min(q.range,10.);
-      if(f==CompressionFlavor::VCA)q.range=std::min(q.range,std::array<double,4>{3.,6.,12.,20.}[m]);
-      if(f==CompressionFlavor::Tape)q.range=std::min(q.range,std::array<double,4>{3.,6.,10.,16.}[m]);
-      const double ref=q.peak-(styleRms(f)?std::clamp(q.character.crest,3.,18.):0.);
-      q.threshold=styleThreshold(ref,std::min(q.range-.01,target),q.ratio,q.knee,q.range,f);
+    if(external){
+      // A model may shape the measured detector, but must never substitute an
+      // internal preset for the calibrated main/sidechain spectral conflict.
+      q.attack=std::clamp(q.attack*protect,.1,std::max(.1,hit?std::min(12.,attack*2.):std::min(60.,attack*2.5)));
+      const double held=std::clamp(c.medianRunMs/450.,0.,1.);
+      const double occupancy=std::clamp(c.strongDuty,0.,1.);
+      const int response=sideStyleResponse(f);
+      if(response!=StandardResponse){
+        // Distinct time constants remain tied to real trigger duration and
+        // spacing, with a shorter nominal release for models with long tails.
+        double scale=1.,tail=1.;
+        switch(response){
+          case FetResponse:scale=.78+.22*held;tail=1.65;break;
+          case VcaResponse:scale=.88+.22*held;tail=1.55;break;
+          case OpticalResponse:scale=.75+.24*held;tail=2.55;break;
+          case MuResponse:scale=.72+.28*held;tail=1.85;break;
+          case TapeResponse:scale=.90+.16*held;tail=1.45;break;
+          case ParallelResponse:scale=.82+.18*held;tail=1.30;break;
+        }
+        q.release=std::clamp(q.release*scale*(.88+.20*occupancy),35.,500.);
+        if(c.intervalMs>0.){
+          const double gap=std::max(0.,c.intervalMs-c.medianRunMs);
+          // About two slow time constants fit in the measured gap when
+          // possible. Keep the requested depth/ratio and focus geometry.
+          const double rhythmic=std::max(35.,gap/(2.*tail));
+          q.release=std::min(q.release,std::max(35.,.35*q.release+.65*rhythmic));
+        }
+      }else if(c.intervalMs>0.)q.release=std::min(q.release,std::max(35.,(c.intervalMs-std::max(0.,c.medianRunMs))*.80+35.));
+      q.release=std::clamp(q.release,35.,500.);
+      continue;
     }
+    q.source=InternalBand;q.wide=true;q.detectorCorrection=0.;
+    if(f==CompressionFlavor::Upward)continue;
+    target=std::clamp(target,0.,cap);
+    // Avoid reusing the very large Adaptive range. A bounded reserve absorbs
+    // louder peaks without forcing prolonged deep compression of the body.
+    q.range=std::clamp(std::max(target*1.45,target+.5),.1,std::min(maxRange,cap*1.5+1.));
+    if(f==CompressionFlavor::VariableMu)q.range=std::min(q.range,10.);
+    const double ref=q.peak-(styleRms(f)?std::clamp(c.crest,3.,18.):0.);
+    q.threshold=styleThreshold(ref,std::min(q.range-.01,target),q.ratio,q.knee,q.range,f);
+  }
+}
+// R081: learn in the domain used by the selected model, after its timing and
+// curve policy. Raw 20ms peak/power distributions are a proxy for the actual
+// filtered, time-smoothed detector, not an exact prediction of rendered GR.
+// This is UI-thread only and uses the final capture at the selected crossovers.
+struct ModelDistribution {
+  double loud=-120.,body=-120.,quiet=-120.; int windows=0;
+};
+inline ModelDistribution modelDistribution(const LearnData& d,int band,bool rms,bool linked){
+  ModelDistribution out; if(band<0||band>=4)return out;
+  std::array<double,LearnWindows> levels{}; double top=-120.;
+  auto level=[&](const LearnWindow& w){
+    if(rms){const double power=linked&&w.linkedPowerMeasured?w.mainLinkedPower[band]:w.main[band];
+      return 10.*std::log10(std::max(1e-24,power));}
+    return db(w.mainPeakMeasured?w.mainBandPeak[band]:w.peak[band]);
+  };
+  for(const auto& w:d.windows){const double v=level(w);if(std::isfinite(v))top=std::max(top,v);}
+  if(top<-75.)return out;
+  const double gate=std::max(-75.,top-36.);
+  for(const auto& w:d.windows){const double v=level(w);if(std::isfinite(v)&&v>=gate)levels[out.windows++]=v;}
+  if(out.windows<10)return out;
+  out.loud=quantile(levels,out.windows,.92);out.body=quantile(levels,out.windows,.50);out.quiet=quantile(levels,out.windows,.20);
+  return out;
+}
+inline double modelReduction(double level,const GuessBand& q,CompressionFlavor f){
+  return -(f==CompressionFlavor::VariableMu?muCurve(level,q.threshold,q.ratio,q.knee,q.range):curve(level,q.threshold,q.ratio,q.knee,q.range));
+}
+inline void calibrateNamedModel(Guess& g,const LearnData& d,Strength intensity,CompressionFlavor f){
+  if(g.status!=GuessStatus::Ready||f==CompressionFlavor::Adaptive)return;
+  const int rank=strengthRank(intensity);
+  for(int b=0;b<4;++b){auto& q=g.bands[b];if(!q.selected||q.source>=ExternalBand||!q.wide)continue;
+    const bool upward=f==CompressionFlavor::Upward;
+    const auto dist=modelDistribution(d,b,upward||styleRms(f),!upward);
+    if(dist.windows<10)continue;
+    const double motion=std::max(0.,dist.loud-dist.quiet);
+    if(upward){
+      // Do not chase the bottom of a quiet, nearly constant signal. Lift
+      // the measured lower portion, with a margin below the loud body.
+      q.threshold=std::clamp(std::min(dist.loud-1.5,dist.quiet+.60*motion+.7*(rank-1)), -85.,0.);
+      q.learnedLiftScale=.25+.75*std::clamp(motion/12.,0.,1.);
+      continue;
+    }
+    // Keep the intended peak target from the style policy, but transfer it
+    // from the old estimated reference to the actual measured detector domain.
+    const double oldRef=q.peak-(styleRms(f)?std::clamp(q.character.crest,3.,18.):0.);
+    double target=modelReduction(oldRef,q,f);
+    // On very even material, especially a static tone, less intervention is
+    // needed. Keep limiter peak protection independent from this restraint.
+    if(!limitingStyle(f))target*=.65+.35*std::clamp(motion/10.,0.,1.);
+    q.threshold=styleThreshold(dist.loud,std::min(target,std::max(0.,q.range-.01)),q.ratio,q.knee,q.range,f);
+    // A dynamic passage should retain its body; a high peak alone must not
+    // drag the whole phrase down. Enforce an independent body GR ceiling.
+    if(!limitingStyle(f)&&dist.loud-dist.body>=4.){
+      const double fraction=f==CompressionFlavor::FET||f==CompressionFlavor::Parallel?.45:f==CompressionFlavor::VCA?.40:.65;
+      const double bodyLimit=std::max(.15,target*fraction);
+      if(modelReduction(dist.body,q,f)>bodyLimit)
+        q.threshold=std::max(q.threshold,styleThreshold(dist.body,bodyLimit,q.ratio,q.knee,q.range,f));
+    }
+    // The same cap applies to unexpected louder peaks; don't retain a large
+    // reserve inherited from a pre-calibration narrow-band recommendation.
+    q.range=std::min(q.range,std::max(.5,1.5*target+.5));
   }
 }
 }
