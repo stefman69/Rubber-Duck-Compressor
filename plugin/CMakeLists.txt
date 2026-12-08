@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(RubberDuck VERSION 0.1.51 LANGUAGES C CXX)
+project(RubberDuck VERSION 0.1.65 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(MB4_PLUGIN "Build iPlug2 VST3" OFF)
@@ -139,6 +139,48 @@ add_test(NAME mb4_r050 COMMAND mb4_r050_tests)
 add_executable(mb4_r051_tests Tests/r051.cpp)
 add_test(NAME mb4_r051 COMMAND mb4_r051_tests)
 
+add_executable(mb4_r052_tests Tests/r052.cpp)
+add_test(NAME mb4_r052 COMMAND mb4_r052_tests)
+
+add_executable(mb4_r053_tests Tests/r053.cpp)
+add_test(NAME mb4_r053 COMMAND mb4_r053_tests)
+
+add_executable(mb4_r054_tests Tests/r054.cpp)
+foreach(rate 44100 48000 96000 192000)
+  add_test(NAME mb4_r054_${rate} COMMAND mb4_r054_tests ${rate})
+endforeach()
+
+add_executable(mb4_r055_tests Tests/r055.cpp)
+add_test(NAME mb4_r055 COMMAND mb4_r055_tests)
+
+
+add_executable(mb4_r056_tests Tests/r056.cpp)
+add_test(NAME mb4_r056 COMMAND mb4_r056_tests)
+
+add_executable(mb4_r057_tests Tests/r057.cpp)
+add_test(NAME mb4_r057 COMMAND mb4_r057_tests)
+
+add_executable(mb4_r058_tests Tests/r058.cpp)
+add_test(NAME mb4_r058 COMMAND mb4_r058_tests)
+
+add_executable(mb4_r059_tests Tests/r059.cpp)
+add_test(NAME mb4_r059 COMMAND mb4_r059_tests)
+
+add_executable(mb4_r060_tests Tests/r060.cpp)
+add_test(NAME mb4_r060 COMMAND mb4_r060_tests)
+
+add_executable(mb4_r061_tests Tests/r061.cpp)
+add_test(NAME mb4_r061 COMMAND mb4_r061_tests)
+
+add_executable(mb4_r062_tests Tests/r062.cpp)
+add_test(NAME mb4_r062 COMMAND mb4_r062_tests)
+
+add_executable(mb4_r063_tests Tests/r063.cpp)
+add_test(NAME mb4_r063 COMMAND mb4_r063_tests)
+
+add_executable(mb4_r064_tests Tests/r064.cpp)
+add_test(NAME mb4_r064 COMMAND mb4_r064_tests)
+
 # Regression fixtures create multiple full-size engine/FFT states by value.
 # Reserve sufficient stack on MSVC test executables only, not the plugin.
 if(MSVC)
@@ -149,3 +191,6 @@ if(MSVC)
     endif()
   endforeach()
 endif()
+
+add_executable(mb4_r065_tests Tests/r065.cpp)
+add_test(NAME mb4_r065 COMMAND mb4_r065_tests)

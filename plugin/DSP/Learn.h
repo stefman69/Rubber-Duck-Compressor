@@ -9,7 +9,7 @@ namespace mb4 {
 constexpr int LearnWindows=400;
 struct LearnWindow { Quad main{},side{},peak{},focusPeak{}; double mainPeak=0,sidePeak=0; Quad narrowPeak{},mainBandPeak{}; bool narrowMeasured=false,mainPeakMeasured=false; };
 struct LearnData { unsigned token=0; bool disconnected=false; std::array<LearnWindow,LearnWindows> windows{}; };
-struct FocusGuess { double hz=0,q=3,depth=6,width=0; bool broadBass=false,combined=false,moving=false; };
+struct FocusGuess { double hz=0,q=3,depth=6,width=0; bool broadBass=false,combined=false,moving=false; double threshold=1.; };
 using FocusPlan=std::array<FocusGuess,4>;
 enum class SignalKind { Unknown, ShortHits, SustainedLow, MidrangePhrases, MixedBed, Steady };
 struct SignalCharacter { SignalKind kind=SignalKind::Unknown; double duty=0,strongDuty=0,medianRunMs=0,intervalMs=0,crest=0,spread=0,lowShare=0,midShare=0,highShare=0,spectralCoverage=0; bool spectral=false; };
@@ -320,10 +320,16 @@ inline FocusPlan planFocus(const PeakProfile& p,const Guess& g,const std::array<
   }
   return out;
 }
-inline void calibrateFocus(Guess& g,const LearnData& d,const FocusPlan& plan,int count){
-  for(int b=0;b<count;++b){auto& q=g.bands[b];q.focus={};if(!q.selected||plan[b].hz<=0)continue;std::array<double,LearnWindows> peaks{};int n=0;double top=0;for(auto& w:d.windows)top=std::max(top,w.focusPeak[b]);const double gate=std::max(amp(-65),top*.1);for(auto& w:d.windows)if(w.focusPeak[b]>=gate&&w.mainPeak>=amp(-75))peaks[n++]=db(w.focusPeak[b]);if(n<10)continue;const double level=quantile(peaks,n,plan[b].moving?.35:.70);const double threshold=std::clamp(std::round((level-plan[b].depth/(1.-1./q.ratio))*10)/10.,minThreshold,0.);if(level<=threshold)continue;q.focus=plan[b];q.threshold=std::min(q.threshold,threshold);}
+inline void calibrateFocus(Guess& g,const LearnData& d,const FocusPlan& plan,int count,bool independent=false){
+  for(int b=0;b<count;++b){auto& q=g.bands[b];q.focus={};if(!q.selected||plan[b].hz<=0)continue;std::array<double,LearnWindows> peaks{};int n=0;double top=0;for(auto& w:d.windows)top=std::max(top,w.focusPeak[b]);const double gate=std::max(amp(-65),top*.1);for(auto& w:d.windows)if(w.focusPeak[b]>=gate&&w.mainPeak>=amp(-75))peaks[n++]=db(w.focusPeak[b]);if(n<10)continue;const double level=quantile(peaks,n,plan[b].moving?.35:.70);const double threshold=std::clamp(std::round((level-plan[b].depth/(1.-1./q.ratio))*10)/10.,minThreshold,0.);if(level<=threshold)continue;q.focus=plan[b];if(independent){q.focus.threshold=threshold;}else q.threshold=std::min(q.threshold,threshold);}
 }
 enum class Strength { Light=0, Moderate=1, Aggressive=2, Heavy=3 };
+inline double detailRecommendation(const GuessBand& b,Strength s){
+  if(!b.selected||b.source>=ExternalBand)return 0.;
+  double a=0.;switch(b.character.kind){case SignalKind::MidrangePhrases:a=.48;break;case SignalKind::MixedBed:a=.28;break;case SignalKind::ShortHits:a=.20;break;case SignalKind::SustainedLow:a=.22;break;default:return 0.;}
+  const double scale=s==Strength::Light?.55:s==Strength::Aggressive?1.25:s==Strength::Heavy?1.5:1.;
+  return std::min(.65,a*scale);
+}
 inline double strengthFactor(Strength s){return s==Strength::Light?.50:s==Strength::Heavy?2.75:s==Strength::Aggressive?1.60:1.;}
 inline double strengthCeilingScale(Strength s){return s==Strength::Heavy?2.75/3.:s==Strength::Aggressive?1.60/1.75:1.;}
 inline void adjustStrength(Guess& g, Strength s){
@@ -524,6 +530,196 @@ inline std::array<ExtraWrite,3> extraWrites(const GuessBand& q,bool internal,Ext
   return {{{p.glue,q.selected&&q.source==InternalBand?q.glue:0.},
            {p.recovery,q.selected?q.autoMakeup*100.:0.},
            {p.warmth,q.selected?q.warmth*100.:0.}}};
+}
+// R055: optional instrument guidance. These are musical priors, not fixed EQ
+// templates or instrument recognition. Never invent energy or overlap.
+// Enum order is part of the append-only host state contract.
+enum class Instrument { Auto=0,Kick,Snare,Toms,Cymbals,Drums,Bass,Cello,Strings,AcousticGuitar,ElectricGuitar,Piano,Vocals,Synth,Pad,MixBus };
+inline constexpr int instrumentCount=16;
+inline constexpr std::array<const char*,instrumentCount> instrumentNames{{"Auto (analyze)","Kick","Snare","Toms","Cymbals / hats","Drum bus","Bass / sub","Cello","Strings","Acoustic guitar","Electric guitar","Piano","Vocals","Synth / keys","Pads / ambience","Mix bus"}};
+inline Instrument instrument(int id){return Instrument(std::clamp(id,0,instrumentCount-1));}
+inline const char* instrumentName(Instrument i){return instrumentNames[int(instrument(int(i)))];}
+struct InstrumentPolicy {
+  // Moderate starting point: times ms, ratio, knee dB, wet fraction, wet
+  // target scale, glue multiplier, recovery fraction, saturation multiplier.
+  double attack,release,ratio,knee,mix,target,glue,recovery,warmth;
+  // External trigger timing and broad region of likely masking. The region
+  // only weights measured overlap; it never creates a cut or sets its center.
+  double triggerAttack,triggerRelease,lo,hi;
+};
+inline constexpr std::array<InstrumentPolicy,instrumentCount> instrumentPolicies{{
+  {20,160,2.4,12,.85,1.,1.,.65,1., 4,120,20,20000}, // Auto: not applied
+  {28,100,3.0,12,.78,1.05,.90,.55,1.05, 1.5,90,35,180},
+  {26,105,3.0,14,.75,1.00,.85,.55,1.00, 2,90,120,6000},
+  {24,150,2.8,12,.82,1.00,.90,.60,1.00, 3,130,65,1000},
+  {30,190,1.8,18,.72,.70,.55,.40,.55, 5,180,2500,18000},
+  {32,130,2.0,16,.78,.85,1.10,.55,.75, 3,120,50,12000},
+  {24,240,3.0,12,.93,1.10,1.00,.70,1.10, 5,180,35,400},
+  {30,230,2.0,16,.88,.85,.85,.65,.85, 12,210,65,1200},
+  {35,260,1.8,18,.84,.75,.80,.60,.75, 15,240,120,5500},
+  {25,150,2.3,14,.83,.90,.85,.60,.80, 5,130,120,6000},
+  {22,160,1.9,16,.85,.75,.75,.55,.75, 6,150,120,5000},
+  {30,180,2.2,16,.85,.85,.85,.60,.80, 5,160,100,6000},
+  {15,150,2.8,14,.94,1.10,.90,.75,.90, 5,150,150,5000},
+  {20,180,2.2,14,.87,.85,.85,.60,.85, 6,170,60,8000},
+  {35,280,1.8,18,.88,.70,.75,.55,.65, 15,250,100,8000},
+  {30,200,1.6,18,.80,.65,1.00,.45,.50, 8,180,40,16000}
+}};
+inline const InstrumentPolicy& instrumentPolicy(Instrument i){return instrumentPolicies[int(instrument(int(i)))];}
+inline double blendHint(double measured,double prior,double weight){return measured+(prior-measured)*weight;}
+// Modest rumble rejection for conventional detectors only. Never filter
+// a kick/bass trigger automatically; Auto remains unfiltered.
+inline double recommendedDetectorHP(bool internal,Instrument main,Instrument trigger){
+  const auto role=internal?main:trigger;
+  switch(role){case Instrument::MixBus:case Instrument::Drums:return 40.;
+    case Instrument::Vocals:case Instrument::AcousticGuitar:return 60.;
+    case Instrument::Cymbals:return 150.;default:return 0.;}
+}
+inline bool drumHit(Instrument i){return i==Instrument::Kick||i==Instrument::Snare||i==Instrument::Toms;}
+inline bool sustainedInstrument(Instrument i){return i==Instrument::Cello||i==Instrument::Strings||i==Instrument::Pad||i==Instrument::Bass;}
+inline double strengthTiming(Strength s){return s==Strength::Light?1.12:s==Strength::Aggressive?.85:s==Strength::Heavy?.70:1.;}
+inline double strengthRatio(Strength s){return s==Strength::Light?.68:s==Strength::Aggressive?1.4:s==Strength::Heavy?1.85:1.;}
+inline void guideInternal(Guess& g,Instrument main,Strength strength){
+  if(main==Instrument::Auto||g.status!=GuessStatus::Ready)return;
+  const auto& p=instrumentPolicy(main);
+  for(auto& q:g.bands){if(!q.selected||q.source>=ExternalBand)continue;
+    // Keep measured short-hit/steady characteristics in charge if the hint
+    // disagrees. Calibrate against the same effective detector reference as
+    // the original recommendation, including its wide fallback correction.
+    const bool conflict=(q.character.kind==SignalKind::ShortHits&&sustainedInstrument(main))||(q.character.kind==SignalKind::Steady&&drumHit(main));
+    const double w=conflict?.24:.55;
+    const double ref=q.peak+q.detectorCorrection;
+    const double oldTarget=-curve(ref,q.threshold,q.ratio,q.knee,q.range);
+    const double target=oldTarget*blendHint(1.,p.target,w);
+    q.attack=std::clamp(blendHint(q.attack,p.attack*strengthTiming(strength),w),.1,200.);
+    if(q.wide&&q.character.kind==SignalKind::ShortHits)q.attack=std::min(q.attack,26.);
+    double release=p.release;
+    if(q.character.intervalMs>0.)release=std::min(release,std::max(45.,(q.character.intervalMs-q.attack)*.35));
+    q.release=std::clamp(blendHint(q.release,release,w),45.,350.);
+    q.ratio=std::clamp(blendHint(q.ratio,1.+(p.ratio-1.)*strengthRatio(strength),w),1.1,20.);
+    q.knee=std::clamp(blendHint(q.knee,p.knee,w),0.,24.);
+    const double mixPrior=std::clamp(p.mix+(int(strength)-1)*.05,.55,1.);
+    q.mix=std::clamp(blendHint(q.mix,mixPrior,w),.55,1.);
+    q.range=std::clamp(q.range*blendHint(1.,p.target,w),0.,maxRange);
+    q.threshold=internalThreshold(ref,std::min(target,q.range),q.ratio,q.knee,q.range);
+    q.glue=std::min({2.,q.range*.5,q.glue*blendHint(1.,p.glue,w)});
+    q.autoMakeup=std::clamp(blendHint(q.autoMakeup,p.recovery,w),0.,.80);
+    q.warmth=std::clamp(q.warmth*blendHint(1.,p.warmth,w),0.,.70);
+  }
+}
+inline double roleFrequencyWeight(Instrument role,double hz){
+  if(role==Instrument::Auto)return 1.;
+  const auto& p=instrumentPolicy(role);
+  // Soft octave skirts: even an unexpected instrument harmonic can matter.
+  double distance=0.;if(hz<p.lo)distance=std::log2(p.lo/hz);else if(hz>p.hi)distance=std::log2(hz/p.hi);
+  return .82+.30*std::exp(-distance*distance*.7);
+}
+inline Quad guidedOverlapWeight(const PeakProfile* profile,const std::array<double,3>& cross,int count,Instrument main,Instrument side){
+  Quad weights{1.,1.,1.,1.};if(!profile||profile->frames<3||profile->rate<=0.)return weights;
+  Quad sum{},mass{};
+  for(int i=1;i<profile->bins();++i){const double hz=profile->hz(i);if(hz<20.||hz>20000.)continue;
+    const double a=profile->main[i],b=profile->side[i];if(!(a>0.&&b>0.&&std::isfinite(a)&&std::isfinite(b)))continue;
+    const double shared=std::sqrt(a*b);const int band=bandAt(hz,cross,count);
+    mass[band]+=shared;sum[band]+=shared*roleFrequencyWeight(main,hz)*roleFrequencyWeight(side,hz);
+  }
+  for(int b=0;b<count;++b)if(mass[b]>1e-15)weights[b]=std::clamp(sum[b]/mass[b],.8,1.18);
+  return weights;
+}
+struct PairPolicy {double depth=1.,attack=1.,release=1.,focusShare=.60;};
+inline PairPolicy instrumentPair(Instrument main,Instrument side){
+  // Directed pair: first is the material receiving the compression.
+  if(main==Instrument::Bass&&side==Instrument::Kick)return {1.12,.70,.80,.72};
+  if((main==Instrument::ElectricGuitar||main==Instrument::AcousticGuitar)&&side==Instrument::Snare)return {1.02,.85,.85,.65};
+  if(main==Instrument::Piano&&side==Instrument::Cymbals)return {.78,1.30,1.05,.70};
+  if((main==Instrument::Cello||main==Instrument::Strings)&&side==Instrument::Kick)return {.95,.90,1.05,.66};
+  if((main==Instrument::Pad||main==Instrument::ElectricGuitar||main==Instrument::AcousticGuitar||main==Instrument::Piano)&&side==Instrument::Vocals)return {.93,1.,1.15,.68};
+  return {};
+}
+inline void guideExternal(Guess& g,Instrument main,Instrument side,Strength strength,const PeakProfile* spectrum,const std::array<double,3>& cross,int count){
+  if((main==Instrument::Auto&&side==Instrument::Auto)||g.status!=GuessStatus::Ready)return;
+  const auto pair=instrumentPair(main,side);const auto weights=guidedOverlapWeight(spectrum,cross,count,main,side);
+  const auto& m=instrumentPolicy(main);const auto& s=instrumentPolicy(side);
+  for(int b=0;b<count;++b){auto& q=g.bands[b];if(!q.selected||q.source<ExternalBand)continue;
+    const double target=-curve(q.peak,q.threshold,q.ratio,q.knee,q.range);
+    const double depth=std::clamp(pair.depth*weights[b]*(main==Instrument::Auto?1.:blendHint(1.,m.target,.4)),.65,1.25);
+    // Sidechain trigger sets timing, measured event durations still constrain
+    // the result. Main instrument only mildly biases transient preservation.
+    if(side!=Instrument::Auto){const double w=(g.transient==drumHit(side))?.50:.27;
+      q.attack=blendHint(q.attack,s.triggerAttack*strengthTiming(strength)*pair.attack,w);
+      q.release=blendHint(q.release,s.triggerRelease*pair.release,w);
+    }else if(main!=Instrument::Auto)q.attack=blendHint(q.attack,std::min(12.,m.attack*.35),.22);
+    q.attack=std::clamp(q.attack,.5,35.);q.release=std::clamp(q.release,45.,350.);
+    if(main!=Instrument::Auto)q.knee=std::clamp(blendHint(q.knee,m.knee,.22),0.,24.);
+    q.ratio=std::clamp(1.+(q.ratio-1.)*std::sqrt(depth),1.1,20.);
+    q.range=std::clamp(q.range*depth,0.,maxRange*strengthCeilingScale(strength));
+    q.threshold=internalThreshold(q.peak,std::min(q.range,target*depth),q.ratio,q.knee,q.range);
+  }
+}
+inline void guideFocusPlan(FocusPlan& plan,Instrument main,Instrument side){
+  if(main==Instrument::Auto&&side==Instrument::Auto)return;
+  const auto pair=instrumentPair(main,side);
+  // Focus supplements spectral compression. Do not automatically use a
+  // fixed notch or full-source manual depth; retain measured local conflicts.
+  for(auto& f:plan)if(f.hz>0.)f.depth=std::clamp(f.depth*pair.focusShare*pair.depth,0.,maxFocusDepth);
+}
+inline void coordinateGuidedExternal(Guess& core,Guess& extras,Instrument main,Instrument side,Strength strength,int count){
+  if(main==Instrument::Auto&&side==Instrument::Auto)return;
+  guideInternal(extras,main,strength);
+  for(int b=0;b<count;++b){auto& q=core.bands[b];auto& e=extras.bands[b];if(q.selected&&q.focus.hz>0.){
+      // Share a budget: calibrated focus is a supplement rather than
+      // a second full-depth cut across the same region.
+      q.range=std::max(0.,q.range-.30*q.focus.depth);
+    }
+    if(e.selected&&q.selected){e.autoMakeup=std::min(e.autoMakeup,.30);e.glue=std::min(e.glue,.85);}
+  }
+}
+// R057: share a single learned attenuation budget per external band.
+// This changes recommendations only; manual focus and glue remain unrestricted.
+inline void coordinateExternalBudget(Guess& core,Guess& extras,int count){
+  for(int b=0;b<std::clamp(count,1,4);++b){auto& q=core.bands[b];auto& e=extras.bands[b];
+    if(!q.selected||q.source<ExternalBand)continue;
+    const double spectral=std::clamp(q.range,0.,maxRange);
+    const double focus=q.focus.hz>0.?std::clamp(q.focus.depth,0.,maxFocusDepth):0.;
+    if(e.selected){e.autoMakeup=std::min(e.autoMakeup,.30);e.glue=std::clamp(e.glue,0.,2.);}
+    const double glue=e.selected&&e.source==InternalBand?glueLimit(e.glue):0.;
+    const double budget=std::max({spectral,focus,glue}),total=spectral+focus+glue;
+    if(total<=budget||total<=0.)continue;
+    const double scale=budget/total;
+    q.range=spectral*scale;
+    if(q.focus.hz>0.)q.focus.depth=focus*scale;
+    if(glue>0.)e.glue*=scale;
+  }
+}
+// R061: choose the parallel blend after allocating the wet attenuation budget.
+// This is a learning policy, not a DSP change. The attenuation floor estimates
+// a single linear dry/wet blend at the planned wet depth; cascaded focus and
+// spectral filters have different phase responses, so it is not a guarantee
+// of frequency-by-frequency attenuation. OutputReview renders the actual path.
+inline void recommendExternalMix(Guess& core,const Guess& extras,Instrument main,Instrument side,Strength strength,int count){
+  if(core.status!=GuessStatus::Ready)return;
+  const int mode=std::clamp(int(strength),0,3);
+  constexpr std::array<double,4> base{.72,.80,.91,.98};
+  constexpr std::array<double,4> retain{.65,.75,.86,.96};
+  double strongest=0.;for(int b=0;b<std::clamp(count,1,4);++b)if(core.bands[b].selected)strongest=std::max(strongest,core.bands[b].overlap);
+  for(int b=0;b<std::clamp(count,1,4);++b){auto& q=core.bands[b];const auto& e=extras.bands[b];
+    if(!q.selected||q.source<ExternalBand)continue;
+    // A strong transient conflict needs a firmer cut; preserve more of the
+    // main signal for mild or sustained masking. Hints only bias selected bands.
+    const double relative=strongest>0.?std::clamp(q.overlap/strongest,0.,1.):1.;
+    double desired=base[mode]+(core.transient?.08:0.)*relative;
+    if(e.selected){if(e.character.kind==SignalKind::ShortHits)desired-=.05;else if(e.character.kind==SignalKind::SustainedLow)desired+=.04;}
+    if(main!=Instrument::Auto)desired=blendHint(desired,std::clamp(instrumentPolicy(main).mix+.05*(mode-1),.55,1.),.35);
+    // Explicit priority pair: do not leak dry bass into the kick's space.
+    if(main==Instrument::Bass&&side==Instrument::Kick){q.mix=1.;continue;}
+    const double focus=q.focus.hz>0.?std::max(0.,q.focus.depth):0.;
+    const double depth=std::clamp(std::max(0.,q.range)+focus,0.,maxFocusDepth+maxRange);
+    // Keep the specified fraction of the planned cut in dB at steady state.
+    // Deep cuts need nearly full wet even if the source prefers parallel mix.
+    const double floor=depth>1e-6?(1.-amp(-depth*retain[mode]))/(1.-amp(-depth)):0.;
+    // Round upward to the existing 1% host parameter step so the review
+    // and applied blend agree without rounding below the estimated floor.
+    q.mix=std::clamp(std::ceil(100.*std::max(desired,floor)-1e-10)/100.,.65,1.);
+  }
 }
 // No automatic overwrite if the user/host changed parameters during learning.
 template<size_t N> inline bool unchanged(const std::array<double,N>& a,const std::array<double,N>& b){for(size_t i=0;i<N;++i)if(std::abs(a[i]-b[i])>1e-8)return false;return true;}

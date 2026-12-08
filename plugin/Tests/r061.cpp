@@ -1,0 +1,18 @@
+#include "../DSP/OutputReview.h"
+#include <iostream>
+#include <stdexcept>
+using namespace mb4;
+static void check(bool v,const char* msg){if(!v)throw std::runtime_error(msg);}
+static Guess fixture(double depth,bool transient=false){Guess g;g.status=GuessStatus::Ready;g.transient=transient;auto& q=g.bands[0];q.selected=true;q.source=ExternalFull;q.range=depth;q.overlap=.5;q.ratio=20.;q.threshold=-70.;q.attack=1.;q.release=100.;return g;}
+static double render(double rate,double mix,double range,bool active,bool spectral=false){auto e=std::make_unique<Engine>();e->reset(rate);Settings s;s.count=1;auto& v=s.band[0];v.source=ExternalFull;v.range=range;v.threshold=-70;v.ratio=20;v.attack=1;v.release=100;v.knee=0;v.mix=mix;v.spectral=spectral;e->set(s);double power=0,in=0;for(int i=0;i<int(rate*2);++i){double t=i/rate,x=.15*std::sin(2*pi*500*t),side=active?.4*std::sin(2*pi*500*t):0.;auto y=e->tick(x,-x,side,-side,true);check(std::isfinite(y[0])&&std::abs(y[0]+y[1])<1e-9,"finite stereo");if(t>1.5){power+=y[0]*y[0];in+=x*x;}}return 10.*std::log10(power/in);}
+int main(){try{
+  Guess extras=fixture(6);extras.bands[0].source=InternalBand;extras.bands[0].character.kind=SignalKind::MidrangePhrases;
+  auto g=fixture(6);recommendExternalMix(g,extras,Instrument::Piano,Instrument::Cymbals,Strength::Moderate,1);double mix=g.bands[0].mix;check(mix>=.75&&mix<.95,"melodic pairing retains parallel signal");
+  for(double depth:{0.,3.,6.,12.,24.,60.,120.}){double previous=0.;for(int m=0;m<4;++m){auto q=fixture(depth);recommendExternalMix(q,extras,Instrument::Auto,Instrument::Auto,Strength(m),1);double w=q.bands[0].mix;check(w>=previous&&w<=1.,"intensity ordering");previous=w;double actual=-db(1.+w*(amp(-depth)-1.));check(actual+1e-7>=depth*std::array<double,4>{.65,.75,.86,.96}[m],"estimated blend preserves wet-depth fraction");}}
+  auto deep=fixture(24,true);recommendExternalMix(deep,extras,Instrument::Bass,Instrument::Kick,Strength::Light,1);check(deep.bands[0].mix==1.,"bass/kick fully wet");
+  auto local=fixture(6);local.bands[0].focus.hz=500;local.bands[0].focus.depth=24;recommendExternalMix(local,extras,Instrument::Piano,Instrument::Cymbals,Strength::Moderate,1);check(local.bands[0].mix>mix&&local.bands[0].mix>.95,"deep focus raises wet floor");
+  auto unchanged=g;unchanged.bands[1].mix=.43;unchanged.bands[1].selected=false;unchanged.bands[2].mix=.64;unchanged.bands[2].source=InternalBand;unchanged.bands[2].selected=true;recommendExternalMix(unchanged,extras,Instrument::Auto,Instrument::Auto,Strength::Moderate,3);check(unchanged.bands[1].mix==.43&&unchanged.bands[2].mix==.64,"unselected and internal untouched");
+  for(int a=0;a<instrumentCount;++a)for(int b=0;b<instrumentCount;++b)for(int m=0;m<4;++m){auto x=fixture(12,true);recommendExternalMix(x,extras,Instrument(a),Instrument(b),Strength(m),1);check(x.bands[0].mix>=.65&&x.bands[0].mix<=1.,"all pair blend bounds");}
+  for(double rate:{44100.,48000.,96000.,192000.}){double wet=render(rate,1.,6,true),parallel=render(rate,mix,6,true),idle=render(rate,mix,6,false);check(std::abs(wet+6)<.03&&parallel>wet+.5&&parallel<-4.4&&std::abs(idle)<.01,"real parallel conventional output");double spec=render(rate,1.,6,true,true),specParallel=render(rate,mix,6,true,true);check(specParallel>spec+.2&&specParallel<-.5,"real parallel spectral output");std::cout<<rate<<" wet "<<wet<<" dB parallel "<<parallel<<" dB spectral "<<spec<<" -> "<<specParallel<<" dB, idle "<<idle<<" dB\n";}
+  std::cout<<"PASS R061 depth-aware automatic parallel mix / 1024 instrument-strength combinations\n";
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

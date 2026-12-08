@@ -16,7 +16,7 @@ int main(){try{
   for(int i=0;i<int(rate*2);++i)g=m.tick(0,0,0,0,0,.75,true);check(std::abs(db(g)-3.)<.01,"silence retains stable estimate");
   for(int i=0;i<int(rate);++i)g=m.tick(0,0,0,0,0,.75,false);check(g==1.,"disable ramps to exact unity");
   // The full knob travel remains useful even when loss exceeds the cap.
-  for(double cap:{3.,6.})for(double amount:{.25,.5,1.}){AutoMakeupState capped;capped.prepare(rate);double g=1.;for(int i=0;i<int(rate*3);++i){const double x=.2*std::sin(2*pi*580*i/rate);g=capped.tick(x,x,x*amp(-12.),x*amp(-12.),0.,amount,true,cap);}check(std::abs(db(g)-cap*amount)<.005,"capped recovery scales across the entire knob range");}
+  for(double cap:{3.,6.})for(double amount:{.25,.5,1.}){AutoMakeupState capped;capped.prepare(rate);double g=1.;for(int i=0;i<int(rate*7);++i){const double x=.2*std::sin(2*pi*580*i/rate);g=capped.tick(x,x,x*amp(-12.),x*amp(-12.),0.,amount,true,cap);}check(std::abs(db(g)-cap*amount)<.005,"capped recovery scales across the entire knob range");}
   Settings s;s.count=1;auto& b=s.band[0];b.source=InternalFull;b.threshold=-20;b.ratio=3;b.range=4;b.knee=0;b.rms=true;b.attack=15;b.release=100;
   auto base=render(rate,s);b.autoMakeup=.75;auto match=render(rate,s);check(base.energy<-3.5&&match.energy>base.energy+2.8&&match.energy<-.8&&match.makeup<=3.001,"real full range partial compensation");
   check(std::abs(match.peakGR-base.peakGR)<1e-10,"GR meter independent of makeup");

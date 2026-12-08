@@ -295,7 +295,9 @@ def main():
     note('PASS RUBBER DUCK VST3 BUILD AND NATIVE LOAD')
 if __name__=='__main__':
     with (ROOT/'BUILD_LOG.txt').open('w', encoding='utf-8') as LOG:
-        note('Rubber Duck R047 build / '+platform.platform())
+        version_source=ROOT/'config.h'
+        version=re.search(r'PLUG_VERSION_STR\s+"([^"]+)"',version_source.read_text(encoding='utf-8')) if version_source.is_file() else None
+        note('Rubber Duck '+(version.group(1) if version else 'unknown version')+' build / '+platform.platform())
         try: main()
         except Exception as exc:
             note(traceback.format_exc());note('BUILD STOP: '+str(exc)); note('Build log: '+str(ROOT/'BUILD_LOG.txt'));sys.exit(1)

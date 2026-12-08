@@ -18,10 +18,21 @@ int main(){try{
   }
   check(worst<.1,"flat crossover magnitude");std::cout<<"PASS crossover magnitude "<<points<<" measurements; worst dB="<<worst<<"\n";
   Engine e;Settings p;e.reset(48000);auto& low=p.band[0];low.source=ExternalFull;low.threshold=-20;low.ratio=4;low.knee=0;low.attack=10;low.release=100;e.set(p);
-  for(int i=0;i<480;++i)e.tick(0,0,1,1,true);near(e.reduction(0),-15*(1-std::exp(-1.)),.00001,"attack 10ms");
-  for(int i=0;i<48000;++i){auto y=e.tick(0,0,1,1,true);near(y[0],0,1e-15,"no sidechain leakage");near(y[1],0,1e-15,"no sidechain leakage R");}
+  // R059 changed the external envelope from fixed poles to program-dependent
+  // attack/release. Independently integrate the documented adaptive recurrence
+  // and keep the exact engine-vs-reference check, including disconnect behavior.
+  double expected=0.,history=0.;auto oracle=[&](double target){
+    const double activity=std::clamp(-target,0.,1.);
+    history=activity+(history-activity)*std::exp(-1./(48000.*(activity>history?.100:.220)));
+    const double a=std::exp(-1./(48000.*.010)),b=std::exp(-1./(48000.*.0125));
+    const double fast=std::exp(-1./(48000.*.065)),slow=std::exp(-1./(48000.*.145));
+    const double t=target<expected?a+(b-a)*history:fast+(slow-fast)*history;
+    expected=target+t*(expected-target);
+  };
+  for(int i=0;i<480;++i){e.tick(0,0,1,1,true);oracle(-15.);}near(e.reduction(0),expected,1e-8,"adaptive attack 10ms");
+  for(int i=0;i<48000;++i){oracle(-15.);auto y=e.tick(0,0,1,1,true);near(y[0],0,1e-15,"no sidechain leakage");near(y[1],0,1e-15,"no sidechain leakage R");}
   near(e.reduction(0),-15,1e-7,"steady gain");for(int b=1;b<4;++b)near(e.reduction(b),0,1e-12,"band isolation");
-  for(int i=0;i<4800;++i)e.tick(0,0,1,1,false);near(e.reduction(0),-15*std::exp(-1.),1e-7,"release disconnected");std::cout<<"PASS 10ms attack, 100ms release, -15dB external gain, isolation, no leakage\n";
+  history=0.;for(int i=0;i<4800;++i){e.tick(0,0,1,1,false);oracle(0.);}near(e.reduction(0),expected,1e-8,"adaptive release disconnected");std::cout<<"PASS adaptive 10ms attack, nominal 100ms release, -15dB external gain, isolation, no leakage\n";
   e.reset(48000);low.source=ExternalBand;low.rms=true;low.attack=1;e.set(p);for(int i=0;i<48000;++i){double x=.8*std::sin(2*pi*50*i/48000.);e.tick(.2,.1,x,x,true);}double lowReduction=e.reduction(0);check(lowReduction<-8,"external band low trigger");
   for(int i=0;i<96000;++i){double x=.8*std::sin(2*pi*8000*i/48000.);e.tick(.2,.1,x,x,true);}near(e.reduction(0),0,.001,"high frequency rejected by low detector");std::cout<<"PASS frequency selective external RMS detector; 50Hz GR="<<lowReduction<<" dB\n";
   e.reset(48000);p=Settings{};p.band[0].source=ExternalFull;p.band[0].ratio=4;p.band[0].threshold=-20;p.band[0].knee=0;p.band[0].bypass=true;Engine ref;ref.reset(48000);ref.set(Settings{});e.set(p);for(int i=0;i<24000;++i){double x=.3*std::sin(2*pi*50*i/48000.);auto a=e.tick(x,x,1,1,true);auto b=ref.tick(x,x,0,0,false);near(a[0],b[0],1e-12,"bypass");}std::cout<<"PASS band bypass preserves crossover reconstruction\n";

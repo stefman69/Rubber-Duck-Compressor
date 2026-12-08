@@ -89,13 +89,20 @@ template<bool Internal> class SpectralBankImpl {
     if(sum<=range||!n)return 1.;if(range<=0.)return 0.;
     // A fixed-Q notch's loss/dB is greatest as attenuation approaches zero.
     // Bound each filter's loss for any smaller gain using this derivative.
-    std::array<double,cellCount> coss{},alpha{},prevUpper{};
-    for(int j=0;j<n;++j){const double w=2.*pi*centers[ids[j]]/rate;coss[j]=std::cos(w);alpha[j]=std::sin(w)/(2.*internalPeakQ);}
+    std::array<double,cellCount> coss{},alpha{},prevUpper{},a{};
+    for(int j=0;j<n;++j){const double w=2.*pi*centers[ids[j]]/rate;coss[j]=std::cos(w);alpha[j]=std::sin(w)/(2.*(Internal?internalPeakQ:6.5));if constexpr(!Internal)a[j]=amp(cells[ids[j]].reduction);}
     double maximumUpper=0.;
     for(int k=0;k<2*n-1;++k){const double f=k%2?std::sqrt(centers[ids[k/2]]*centers[ids[k/2+1]]):centers[ids[k/2]];
       const double w=2.*pi*f/rate,si=std::sin(w),co=std::cos(w);double upper=0.;
       for(int j=0;j<n;++j){const auto& c=cells[ids[j]];const double u=(co-coss[j])/(alpha[j]*si);
-        const double bound=-c.reduction/(1.+u*u);
+        const double u2=u*u;
+        double slope=1./(1.+u2);
+        if constexpr(!Internal){
+          // Bound the external peaking EQ loss derivative at both endpoints
+          // of the depth interval; it is monotonic for fixed frequency.
+          slope=std::max(slope,.5*(a[j]/(u2+a[j])+1./(1.+a[j]*u2)));
+        }
+        const double bound=-c.reduction*slope;
         upper+=k?std::max(prevUpper[j],bound):bound;prevUpper[j]=bound;}
       maximumUpper=std::max(maximumUpper,upper);
     }
@@ -107,7 +114,7 @@ public:
   // A mode transition gets its own new gain path. Keep valid detector
   // history for neighbouring bands, but never carry obsolete cuts into it.
   void clearBandReduction(int band){for(int i=0;i<valid;++i){auto& c=cells[i];if(c.owner!=band)continue;c.audio={};c.reduction=c.applied=c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;if constexpr(!Internal)c.eq={};}}
-  void clearSide(){for(int i=0;i<valid;++i){auto& c=cells[i];c.detector={};c.peak=c.power=c.level=0.;}}
+  void clearSide(){for(int i=0;i<valid;++i){auto& c=cells[i];c.detector={};c.peak=c.power=c.level=c.recoveryHistory=0.;}}
   // Process each owning band before wet/dry mixing. The dry path stays exact.
   // Each cell uses its owner's ordinary threshold, ratio, knee and time constants.
   // A relative floor rejects off-frequency detector leakage without normalising
@@ -170,11 +177,15 @@ public:
           // Spend broadband reduction first; the local peak only adds the residual.
           if(active[c.owner]){if(glueBudget(b)>0.)target=std::min(0.,target-s.reduction);c.reduction=s.peakRecovery.step(target,c.reduction,s.peakAttack,c.recoveryHistory);}
           else {c.recoveryHistory=0.;c.reduction=target+std::pow(s.release,hop)*(c.reduction-target);}
-        }else {const double time=target<c.reduction?s.attack:s.release;c.reduction=target+std::pow(time,hop)*(c.reduction-target);}
+        }else {
+          if(active[c.owner]&&sc)c.reduction=s.externalPeak.step(target,c.reduction,c.recoveryHistory);
+          else {c.recoveryHistory=0.;c.reduction=target+std::pow(s.release,hop)*(c.reduction-target);}
+        }
         if(std::abs(c.reduction)<.0001)c.reduction=0.;
       }
       Quad scales{1.,1.,1.,1.};
       if constexpr(Internal)for(int b=0;b<p.count;++b)scales[b]=capBand(b,std::max(0.,p.band[b].range-std::max(glueBudget(p.band[b]),p.band[b].source==InternalBand&&p.band[b].spectral?-state[b].reduction:0.)),centers);
+      else for(int b=0;b<p.count;++b)scales[b]=capBand(b,std::max(0.,p.band[b].range),centers);
       for(int i=0;i<valid;++i){auto& c=cells[i];
         // Per-band wet/dry mix and solo/bypass are applied by EngineCore.
         c.updateEQ(c.reduction*scales[c.owner],Internal,centers[i],rate);tail|=std::abs(c.applied)>.0005;

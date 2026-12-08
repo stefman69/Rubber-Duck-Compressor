@@ -1,8 +1,8 @@
 #pragma once
 #define PLUG_NAME "Rubber Duck"
 #define PLUG_MFR "Rubber Duck"
-#define PLUG_VERSION_HEX 0x00000133
-#define PLUG_VERSION_STR "0.1.51"
+#define PLUG_VERSION_HEX 0x00000141
+#define PLUG_VERSION_STR "0.1.65"
 #define PLUG_UNIQUE_ID 'M4D1'
 #define PLUG_MFR_ID 'M4Au'
 #define PLUG_URL_STR ""
@@ -22,7 +22,7 @@
 #define PLUG_DOES_STATE_CHUNKS 0
 #define PLUG_HAS_UI 1
 #define PLUG_WIDTH 1040
-#define PLUG_HEIGHT 822
+#define PLUG_HEIGHT 846
 #define PLUG_FPS 60
 #define PLUG_SHARED_RESOURCES 0
 #define PLUG_HOST_RESIZE 0

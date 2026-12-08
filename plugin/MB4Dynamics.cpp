@@ -18,6 +18,14 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
   GetParam(AutoGlue)->InitBool("Learn glue",false);
   GetParam(AutoRecovery)->InitBool("Learn volume recovery",false);
   GetParam(AutoWarmth)->InitBool("Learn saturation",false);
+  GetParam(MainInstrument)->InitInt("Main instrument hint",0,0,mb4::instrumentCount-1);
+  GetParam(DetectorHP)->InitDouble("Conventional detector high-pass",0.,0.,1000.,1.,"Hz");
+  GetParam(PeakProtection)->InitEnum("Output sample peak protection",0,{"Off","-3 dBFS","-1 dBFS","-0.3 dBFS"});
+  GetParam(SaturationOS)->InitEnum("Saturation oversampling",0,{"Off (1x)","2x","4x"});
+  GetParam(SaturationStyle)->InitEnum("Saturation character",0,{"Original","Tube-inspired","Tape-inspired","Transformer-inspired"});
+  GetParam(DetectorLP)->InitDouble("Conventional detector low-pass",0.,0.,20000.,1.,"Hz");
+  GetParam(GlueLink)->InitDouble("Multiband glue link",0.,0.,100.,1.,"%");
+  GetParam(SideInstrument)->InitInt("Sidechain instrument hint",0,0,mb4::instrumentCount-1);
   for(int b=0;b<4;++b){
     auto name=[b](const char* field){return std::string("B")+std::to_string(b+1)+" "+field;};
     auto number=[&](int f,const char* n,double def,double lo,double hi,double step,const char* unit){auto s=name(n);GetParam(idx(b,f))->InitDouble(s.c_str(),def,lo,hi,step,unit);};
@@ -37,10 +45,13 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
     auto fs=name("Focus shape");GetParam(shapeIdx(b))->InitEnum(fs.c_str(),0,{"Rounded","Flat bottom"});
     auto ft=name("Focus threshold");GetParam(focusThresholdIdx(b))->InitDouble(ft.c_str(),mb4::defaultFocusThreshold,mb4::minThreshold,0,.1,"dB");
     auto fr=name("Focus ratio");GetParam(focusRatioIdx(b))->InitDouble(fr.c_str(),mb4::defaultFocusRatio,1,20,.1,":1");
+    auto mf=name("Manual focus depth mode");GetParam(manualFocusIdx(b))->InitBool(mf.c_str(),false);
+    auto fixed=name("Fixed focus cut mode");GetParam(fixedFocusIdx(b))->InitBool(fixed.c_str(),false);
     auto wide=name("Internal band-wide compression");GetParam(wideIdx(b))->InitBool(wide.c_str(),false);
     auto sp=name("Spectral sidechain");GetParam(spectralIdx(b))->InitBool(sp.c_str(),true);
     auto gl=name("Glue strength");GetParam(glueIdx(b))->InitDouble(gl.c_str(),0.,0.,3.,.1,"amt");
     auto wa=name("Internal warmth");GetParam(warmthIdx(b))->InitDouble(wa.c_str(),0.,0.,100.,1.,"%");
+    auto dt=name("Detail (upward compression)");GetParam(detailIdx(b))->InitDouble(dt.c_str(),0.,0.,100.,1.,"%");
     auto am=name("Auto makeup amount");GetParam(autoMakeupIdx(b))->InitDouble(am.c_str(),0.,0.,100.,1.,"%");
   }
 #if IPLUG_EDITOR
@@ -64,7 +75,7 @@ int MB4Dynamics::UnserializeState(const IByteChunk& chunk,int startPos){
 void MB4Dynamics::OnIdle(){
   // VST3 main-thread idle timer is independent of window lifetime.
   // GUI display ticks may also pump this state, serially on the main thread.
-  if(analysisDisplay&&(autoApplyLearn||analysisDisplay->token||analysisDisplay->manualPending||analysisDisplay->attached))analysisDisplay->pump(*this);
+  if(analysisDisplay&&(autoApplyLearn||analysisDisplay->token||analysisDisplay->review||analysisDisplay->reviewPending||analysisDisplay->manualPending||analysisDisplay->attached))analysisDisplay->pump(*this);
   Plugin::OnIdle();
 }
 void MB4Dynamics::OnUIClose(){audition.store(-1);effectAudit.store(0);if(analysisDisplay)analysisDisplay->detach();Plugin::OnUIClose();}
@@ -73,10 +84,10 @@ void MB4Dynamics::OnUIClose(){audition.store(-1);effectAudit.store(0);if(analysi
 void MB4Dynamics::OnReset(){engine.reset(GetSampleRate());outputAudit.reset(GetSampleRate());analysisEngine.reset(GetSampleRate());analysisToken=0;telemetry.reset(GetSampleRate());learner.resetAudio();}
 void MB4Dynamics::GetBusName(ERoute route,int bus,int,WDL_String& str) const{str.Set(route==ERoute::kOutput?"Output":bus==0?"Main Input":"Sidechain");}
 void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
-  mb4::Settings p;for(int i=0;i<3;++i)p.cross[i]=GetParam(i)->Value();p.output=GetParam(Output)->Value();p.masterMix=GetParam(MasterMix)->Value()/100.;
+  mb4::Settings p;for(int i=0;i<3;++i)p.cross[i]=GetParam(i)->Value();p.output=GetParam(Output)->Value();p.masterMix=GetParam(MasterMix)->Value()/100.;p.glueLink=GetParam(GlueLink)->Value()/100.;p.detectorHP=GetParam(DetectorHP)->Value();p.detectorLP=GetParam(DetectorLP)->Value();p.saturationCharacter=int(GetParam(SaturationStyle)->Value());p.saturationOversampling=int(GetParam(SaturationOS)->Value());p.peakProtection=int(GetParam(PeakProtection)->Value());
   for(int b=0;b<4;++b){auto v=[&](int f){return GetParam(idx(b,f))->Value();};auto& a=p.band[b];
     a.threshold=v(Threshold);a.ratio=v(Ratio);a.attack=v(Attack);a.release=v(Release);a.knee=v(Knee);a.makeup=v(Makeup);a.range=v(Range);a.mix=v(Mix)/100.;a.source=int(v(Detector));a.rms=v(Mode)!=0;a.bypass=v(Bypass)!=0;a.solo=v(Solo)!=0;
-    a.warmth=GetParam(warmthIdx(b))->Value()/100.;a.autoMakeup=GetParam(autoMakeupIdx(b))->Value()/100.;a.glue=GetParam(glueIdx(b))->Value();a.spectral=(a.source==mb4::InternalBand&&GetParam(wideIdx(b))->Value()==0.)||(a.source>=mb4::ExternalBand&&GetParam(spectralIdx(b))->Value()!=0);a.focus=GetParam(focusIdx(b,FocusEnable))->Value()!=0;a.focusHz=GetParam(focusIdx(b,FocusHz))->Value();a.focusQ=GetParam(focusIdx(b,FocusQ))->Value();a.focusDepth=GetParam(focusIdx(b,FocusDepth))->Value();a.focusWidth=GetParam(widthIdx(b))->Value();a.focusFlat=GetParam(shapeIdx(b))->Value()!=0;a.focusThreshold=GetParam(focusThresholdIdx(b))->Value();a.focusRatio=GetParam(focusRatioIdx(b))->Value();
+    a.detail=GetParam(detailIdx(b))->Value()/100.;a.warmth=GetParam(warmthIdx(b))->Value()/100.;a.autoMakeup=GetParam(autoMakeupIdx(b))->Value()/100.;a.glue=GetParam(glueIdx(b))->Value();a.spectral=(a.source==mb4::InternalBand&&GetParam(wideIdx(b))->Value()==0.)||(a.source>=mb4::ExternalBand&&GetParam(spectralIdx(b))->Value()!=0);a.focus=GetParam(focusIdx(b,FocusEnable))->Value()!=0;a.manualFocus=GetParam(manualFocusIdx(b))->Value()!=0;a.fixedFocus=GetParam(fixedFocusIdx(b))->Value()!=0;a.focusHz=GetParam(focusIdx(b,FocusHz))->Value();a.focusQ=GetParam(focusIdx(b,FocusQ))->Value();a.focusDepth=GetParam(focusIdx(b,FocusDepth))->Value();a.focusWidth=GetParam(widthIdx(b))->Value();a.focusFlat=GetParam(shapeIdx(b))->Value()!=0;a.focusThreshold=GetParam(focusThresholdIdx(b))->Value();a.focusRatio=GetParam(focusRatioIdx(b))->Value();
   }
   p.count=int(GetParam(BandCount)->Value());
   p.audition=audition.load(std::memory_order_relaxed);
