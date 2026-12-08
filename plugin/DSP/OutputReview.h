@@ -2,18 +2,19 @@
 #include "Learn.h"
 #include <memory>
 #include <chrono>
+#include <optional>
 namespace mb4 {
 // UI-owned, bounded contiguous capture. Never concatenate missing audio frames.
 struct ReviewCapture {
   std::vector<std::array<float,4>> samples;
   double rate=0.; unsigned sequence=0,route=0,epoch=0;
-  size_t oldest=0;
-  void clear(){samples.clear();rate=0.;sequence=0;oldest=0;}
+  size_t oldest=0; unsigned revision=0;
+  void clear(){samples.clear();rate=0.;sequence=0;oldest=0;++revision;}
   void append(const SpectrumFrame& f){
     if(!std::isfinite(f.rate)||f.rate<8000||f.rate>192000)return;
     if(f.rate!=rate||f.routeGeneration!=route||f.resetGeneration!=epoch||f.sequence!=sequence+1)clear();
     const auto limit=size_t(2.*f.rate);
-    rate=f.rate;route=f.routeGeneration;epoch=f.resetGeneration;sequence=f.sequence;
+    rate=f.rate;route=f.routeGeneration;epoch=f.resetGeneration;sequence=f.sequence;++revision;
     for(size_t i=0;i<FFTSize;++i){
       const std::array<float,4> x{{f.l[i],f.r[i],f.sl[i],f.sr[i]}};
       if(samples.size()<limit)samples.push_back(x);
@@ -31,19 +32,19 @@ struct ReviewMetrics {
   double crest()const{return peakDb()-rmsDb();}
   double contrast()const{return 10.*std::log10(std::max(1e-24,loudPower/std::max(size_t(1),loudN))/std::max(1e-24,quietPower/std::max(size_t(1),quietN)));}
 };
-// One controlled reference + original candidate + at most one softened
-// candidate. The reference and candidates see identical samples at native SR.
+// One controlled reference + original candidate + up to two softened
+// candidates. The reference and candidates see identical samples at native SR.
 // No audio-thread use. The UI calls advance in bounded time slices.
 class OutputReview {
   ReviewCapture capture;
   std::unique_ptr<Engine> engine;
-  std::array<Settings,3> settings;
-  std::array<ReviewMetrics,3> metrics{};
+  std::array<Settings,4> settings;
+  std::array<ReviewMetrics,4> metrics{};
   std::vector<double> levels;
   // Reference and candidates share the same source-time windows even when
   // their limiter algorithms have different latency. UI-owned only.
   struct WindowEnergy { double power=0.; size_t n=0; };
-  std::array<std::vector<WindowEnergy>,3> rendered;
+  std::array<std::vector<WindowEnergy>,4> rendered;
   size_t endSample=0,delay=0; double activeGate=0.;
   void summarizeWindows(ReviewMetrics& m){
     if(stage==0)return;
@@ -59,7 +60,7 @@ class OutputReview {
     m.activeLoss90=std::max(0.,-changes[k]);
     m.activeBoost90=std::max(0.,changes[changes.size()-1-k]);
   }
-  size_t pos=0,warmup=0,window=1; int stage=0;
+  size_t pos=0,warmup=0,window=1; int stage=0,best=1,lastStage=2;
   bool external=false,done=false,valid=false;Strength strength;CompressionFlavor flavor;
   double lo=0,hi=0;
   void beginStage(){engine->reset(capture.rate);engine->set(settings[stage]);pos=0;delay=settings[stage].peakAlgorithm?size_t(TruePeakGuard::latencySamples(capture.rate)):0u;}
@@ -89,7 +90,8 @@ class OutputReview {
     return s;
   }
 public:
-  OutputReview(ReviewCapture c,Settings reference,Settings candidate,Settings softened,bool ext,Strength s,CompressionFlavor f=CompressionFlavor::Adaptive):capture(std::move(c)),engine(std::make_unique<Engine>()),settings{{reference,candidate,softened}},external(ext),strength(s),flavor(f){
+  OutputReview(ReviewCapture c,Settings reference,Settings candidate,Settings softened,bool ext,Strength s,CompressionFlavor f=CompressionFlavor::Adaptive,std::optional<Settings> conservative=std::nullopt):capture(std::move(c)),settings{{reference,candidate,softened,conservative.value_or(softened)}},external(ext),strength(s),flavor(f){
+    lastStage=conservative?3:2;
     if(!capture.usable()){done=true;return;}
     capture.linearize();
     warmup=size_t(capture.rate*.35);window=std::max(size_t(1),size_t(capture.rate*.020));
@@ -113,7 +115,7 @@ public:
     }
     std::sort(sorted.begin(),sorted.end());hi=sorted[sorted.size()*3/4];lo=sorted[sorted.size()/4];if(lo>=hi*.25)lo=0.;
     for(auto& w:rendered)w.resize(levels.size());
-    valid=true;beginStage();
+    engine=std::make_unique<Engine>();valid=true;beginStage();
   }
   // Exposed sample budget for deterministic regression; wall-clock cap for UI.
   bool advance(size_t maxSamples=4096,double maxMs=3.){
@@ -124,8 +126,8 @@ public:
       if(++pos==capture.samples.size()){
         summarizeWindows(m);
         if(stage==0&&!m.finite){valid=false;done=true;break;}
-        if(stage==1&&score(m)<=.01){done=true;break;}
-        if(stage==2){done=true;break;}
+        if(stage>0){if(stage==1||score(m)<score(metrics[best]))best=stage;
+          if(score(m)<=.01||stage==lastStage){done=true;break;}}
         ++stage;beginStage();
       }
       if((maxSamples&63u)==0&&std::chrono::steady_clock::now()>=until)break;
@@ -133,16 +135,20 @@ public:
   }
   bool usable()const{return valid;}
   bool complete()const{return done;}
-  bool softened()const{return done&&valid&&stage==2&&score(metrics[2])<score(metrics[1]);}
+  int chosenStage()const{return best;}
+  bool softened()const{return done&&valid&&best>1;}
+  // Invalid review (e.g. sparse trigger) returns the rolling capture to the editor.
+  ReviewCapture takeCapture(){return std::move(capture);}
   bool acceptable()const{return done&&valid&&score(chosen())<=.01;}
   const ReviewMetrics& reference()const{return metrics[0];}
   const ReviewMetrics& original()const{return metrics[1];}
-  const ReviewMetrics& chosen()const{return metrics[softened()?2:1];}
+  const ReviewMetrics& chosen()const{return metrics[best];}
 };
-inline void softenRecommendation(Guess& g,Guess& extras,int count,CompressionFlavor flavor=CompressionFlavor::Adaptive){
+inline void softenRecommendation(Guess& g,Guess& extras,int count,CompressionFlavor flavor=CompressionFlavor::Adaptive,double factor=.65){
+  factor=std::clamp(factor,0.,1.);
   for(int b=0;b<count;++b){auto& q=g.bands[b];auto& e=extras.bands[b];if(q.selected){if(limitingStyle(flavor)&&q.source<ExternalBand){
-      const double desired=.65*std::max(0.,-curve(q.peak,q.threshold,q.ratio,q.knee,q.range));
-      q.range*=.65;q.threshold=internalThreshold(q.peak,std::min(desired,q.range),q.ratio,q.knee,q.range);
-    }else{q.ratio=1.+.65*(q.ratio-1.);q.range*=.65;}q.focus.depth*=.65;q.glue*=.65;q.autoMakeup*=.65;q.warmth*=.80;}if(e.selected){e.glue*=.65;e.autoMakeup*=.65;e.warmth*=.80;}}
+      const double desired=factor*std::max(0.,-curve(q.peak,q.threshold,q.ratio,q.knee,q.range));
+      q.range*=factor;q.threshold=internalThreshold(q.peak,std::min(desired,q.range),q.ratio,q.knee,q.range);
+    }else{q.ratio=1.+factor*(q.ratio-1.);q.range*=factor;}q.focus.depth*=factor;q.glue*=factor;q.autoMakeup*=factor;q.warmth*=1.-(1.-factor)*(.20/.35);}if(e.selected){e.glue*=factor;e.autoMakeup*=factor;e.warmth*=1.-(1.-factor)*(.20/.35);}}
 }
 }

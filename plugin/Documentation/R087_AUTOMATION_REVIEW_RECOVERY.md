@@ -1,0 +1,11 @@
+# R087 — review recovery and intermittent sidechain capture
+
+Based on the cumulative R086 checkpoint. No parameter IDs or DSP latency changes.
+
+- Review order: original recommendation, 65% refinement, 25% conservative refinement. Each is rendered at native sample rate against the same neutral reference. The first acceptable candidate wins; if none pass, the best measured candidate remains a manual recommendation. The optional third candidate is enabled by the editor; historical callers keep their previous two-candidate contract.
+- Refine ratio excess above unity, range, learned focus depth, glue, recovery, warmth and detail, without moving crossovers or learned focus centers. A limiter retains its ratio and recalibrates threshold. Review and application use the same host-constrained settings. Existing manual gain staging and manual focus cuts are preserved.
+- Invalid review captures are returned to the rolling capture instead of discarded. No repeat evaluation on an unchanged capture. Only actual evaluated main/sidechain overlap can pass an external review; a late trigger can complete the review using existing contiguous audio. No candidate is auto-applied without valid rendered review.
+- An armed automatic review waiting for audio gets up to two additional six-second review windows while playback remains live and no manual changes intervene. After the bounded timeout the result is available for manual review, not silently applied. A fresh explicit selection cancels it.
+- A sidechain arriving during a manual review invalidates the internal capture as well as during automatic learning. Telemetry queue expanded from three to seven usable fixed frames, with bounded drain of eight and full stale-backlog discard at restart/stop. Approximately 384 KiB extra fixed frame storage, no new audio-thread allocation or locking.
+
+Verification: assertion-enabled optimized editor contract (including actual event handlers, late trigger retry, unchanged-capture suppression and conservative fallback application), R058, R081, R082, R084, R085, telemetry and R044. Full historical CTest and native Windows DAW test are deferred to integration. The R083 comparative matrix remains to be rerun against this cumulative branch. This round does not change the emulation-specific learning heuristics or tile rendering; those are next-round work.

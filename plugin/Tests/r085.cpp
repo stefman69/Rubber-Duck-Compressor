@@ -16,5 +16,8 @@ int main(){try{
    OutputReview r(std::move(x),ref,candidate,candidate,true,Strength::Moderate,CompressionFlavor::VCA);check(r.usable()==(kind==2),"external review requires evaluated overlap");if(kind==2){while(!r.advance(16384,1000.)){}check(r.acceptable()&&r.chosen().finite,"sparse overlapping trigger accepted");}
   }
  }
+ // A busy editor can miss a few display ticks at high sample rates. The
+ // larger fixed SPSC queue retains seven whole frames without joining gaps.
+ {auto t=std::make_unique<Telemetry>();auto f=std::make_unique<SpectrumFrame>();t->reset(192000.);t->observeRoute(3);for(int n=0;n<7*FFTSize;++n)t->push(.2,.2,.2,.2,{},.4,.4,3);for(unsigned k=1;k<=7;++k){check(t->popNext(*f)&&f->sequence==k,"seven contiguous high-rate frames retained");check(f->rate==192000.&&f->sl[0]==.4f,"paired sidechain preserved through backlog");}check(!t->popNext(*f),"queue fully drained");}
  std::cout<<"PASS R085 rolling capture, gap protection, warmup-only and disjoint sidechain rejection, sparse overlapping triggers at five sample rates\n";
 }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

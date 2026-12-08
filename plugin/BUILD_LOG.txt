@@ -1,0 +1,2 @@
+Rubber Duck 0.1.90 build / Linux-6.18.64-x86_64-with-glibc2.41
+PASS authored-source inventory (98 files) and 3 original asset hashes; compile and native validation still required

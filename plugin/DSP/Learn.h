@@ -12,7 +12,7 @@ struct LearnData { unsigned token=0; bool disconnected=false; std::array<LearnWi
 struct FocusGuess { double hz=0,q=3,depth=6,width=0; bool broadBass=false,combined=false,moving=false; double threshold=1.; };
 using FocusPlan=std::array<FocusGuess,4>;
 enum class SignalKind { Unknown, ShortHits, SustainedLow, MidrangePhrases, MixedBed, Steady };
-struct SignalCharacter { SignalKind kind=SignalKind::Unknown; double duty=0,strongDuty=0,medianRunMs=0,intervalMs=0,crest=0,spread=0,lowShare=0,midShare=0,highShare=0,spectralCoverage=0; bool spectral=false; };
+struct SignalCharacter { SignalKind kind=SignalKind::Unknown; double duty=0,strongDuty=0,medianRunMs=0,intervalMs=0,crest=0,spread=0,lowShare=0,midShare=0,highShare=0,spectralCoverage=0; bool spectral=false,localTriggerTiming=false; };
 inline const char* signalKindName(SignalKind k){switch(k){case SignalKind::ShortHits:return "Short hits";case SignalKind::SustainedLow:return "Sustained low end";case SignalKind::MidrangePhrases:return "Midrange phrases";case SignalKind::MixedBed:return "Mixed / layered";case SignalKind::Steady:return "Steady";default:return "Uncertain";}}
 struct GuessBand { FocusGuess focus{}; bool selected=false; double threshold=-18,ratio=1,attack=10,release=100,knee=6,range=0,overlap=0,peak=-120,glue=0,autoMakeup=0,mix=1.,warmth=0.; int source=ExternalBand; SignalCharacter character{}; double detectorPeak=-120., detectorCorrection=0.; bool detectorCalibrated=false,wide=false; double learnedLiftScale=1.; };
 enum class GuessStatus { NoSignal, NoOverlap, Ready };
@@ -259,6 +259,32 @@ inline Guess recommend(const LearnData& d,const PeakProfile* profile=nullptr,con
     g.status=GuessStatus::Ready;
   }
   return g;
+}
+// Named sidechain models use the timing of the actual chosen detector. The
+// full-range transient flag is useful for finding conflicts, not for deciding
+// whether every selected split band contains a short hit.
+inline void refineNamedExternalTiming(Guess& g,const LearnData& d,int count){
+  if(g.status!=GuessStatus::Ready)return;
+  for(int b=0;b<std::clamp(count,1,4);++b){auto& q=g.bands[b];if(!q.selected||q.source<ExternalBand)continue;
+    const bool full=q.source==ExternalFull;auto level=[&](const LearnWindow& w){return full?w.sidePeak:w.peak[b];};
+    double top=0.;for(const auto& w:d.windows)top=std::max(top,level(w));if(top<amp(-65))continue;
+    const double gate=std::max(amp(-65),top*.16);
+    std::array<double,LearnWindows> runs{},gaps{};int nr=0,ng=0,run=0,gap=0,active=0;
+    for(const auto& w:d.windows){if(level(w)>=gate){if(gap&&nr)gaps[ng++]=gap*20.;gap=0;++run;++active;}
+      else{if(run){runs[nr++]=run*20.;run=0;}++gap;}}
+    if(run)runs[nr++]=run*20.;if(active<10||nr==0)continue;
+    auto& c=q.character;c.localTriggerTiming=true;c.strongDuty=double(active)/LearnWindows;
+    c.medianRunMs=quantile(runs,nr,.5);const double spacing=ng?quantile(gaps,ng,.5):0.;
+    // Only repeated events provide a rhythmic release reference. A single
+    // held note or one long pause is not a measured beat interval.
+    c.intervalMs=nr>=3&&ng>=2?c.medianRunMs+spacing:0.;
+    const bool hit=nr>=3&&c.medianRunMs<=140.&&c.strongDuty<.80;
+    c.kind=hit?SignalKind::ShortHits:SignalKind::MixedBed;
+    q.attack=hit?std::clamp(c.medianRunMs*.045,1.,5.):std::clamp(c.medianRunMs*.055,3.,20.);
+    q.release=hit?std::clamp(std::min(c.medianRunMs*.8+45.,spacing*.7+40.),45.,300.):
+      std::clamp(75.+.24*c.medianRunMs,75.,300.);
+    if(!hit&&c.intervalMs>0.)q.release=std::min(q.release,std::max(60.,spacing*.8+40.));
+  }
 }
 // Propose frequencies from simultaneous spectrum overlap. For transients,
 // surround dominant overlapping peaks with the nearest legal boundaries;
@@ -831,7 +857,7 @@ inline void applyCompressionFlavor(Guess& g,Strength intensity,CompressionFlavor
   const int m=strengthRank(intensity);const double force=modelStrengthFactor(intensity);
   for(int b=0;b<4;++b){auto& q=g.bands[b];if(!q.selected)continue;
     const auto& c=q.character;
-    const bool hit=c.kind==SignalKind::ShortHits||(external&&g.transient);
+    const bool hit=c.kind==SignalKind::ShortHits||(external&&g.transient&&!c.localTriggerTiming);
     const double crest=std::clamp(c.crest/18.,0.,1.);
     const double spread=std::clamp(c.spread/16.,0.,1.);
     const double transient=std::clamp(.55*crest+.25*spread+(hit?.20:0.),0.,1.);
@@ -1029,6 +1055,28 @@ inline ModelDistribution modelDistribution(const LearnData& d,int band,bool rms,
 inline double modelReduction(double level,const GuessBand& q,CompressionFlavor f){
   return -(f==CompressionFlavor::VariableMu?muCurve(level,q.threshold,q.ratio,q.knee,q.range):curve(level,q.threshold,q.ratio,q.knee,q.range));
 }
+// Slow, dynamic phrases need different timing from short attacks even when
+// the spectral classifier is uncertain. Use the actual RMS envelope, never
+// an instrument label alone. This is intentionally bounded: the named gain
+// cell owns its own long-term memory and FET/limiter attack stays fast.
+inline void refineNamedInternalTiming(GuessBand& q,const ModelDistribution& rms,CompressionFlavor f){
+  if(rms.windows<10||limitingStyle(f)||f==CompressionFlavor::Adaptive)return;
+  const auto& c=q.character;const double motion=std::max(0.,rms.loud-rms.quiet);
+  const double sustained=std::clamp((c.medianRunMs-140.)/460.,0.,1.)*
+    std::clamp((c.strongDuty-.25)/.45,0.,1.)*std::clamp(motion/12.,0.,1.);
+  if(sustained<=0.||c.kind==SignalKind::ShortHits)return;
+  switch(f){
+    case CompressionFlavor::FET:q.release=std::min(450.,q.release*(1.+.45*sustained));break;
+    case CompressionFlavor::VCA:q.attack=std::min(30.,q.attack*(1.+.35*sustained));q.release=std::min(350.,q.release*(1.+.35*sustained));break;
+    case CompressionFlavor::Optical:q.attack=std::min(32.,q.attack*(1.+.20*sustained));q.release=std::min(550.,q.release*(1.+.15*sustained));break;
+    case CompressionFlavor::VariableMu:q.attack=std::min(60.,q.attack*(1.+.30*sustained));q.release=std::min(480.,q.release*(1.+.20*sustained));break;
+    case CompressionFlavor::Tape:q.attack=std::min(30.,q.attack*(1.+.30*sustained));q.release=std::min(400.,q.release*(1.+.25*sustained));break;
+    case CompressionFlavor::Parallel:q.release=std::min(250.,q.release*(1.+.30*sustained));break;
+    case CompressionFlavor::Downward:q.attack=std::min(200.,q.attack*(1.+.25*sustained));q.release=std::min(1000.,q.release*(1.+.30*sustained));break;
+    case CompressionFlavor::Upward:q.release=std::min(350.,q.release*(1.+.30*sustained));break;
+    default:break;
+  }
+}
 inline void calibrateNamedModel(Guess& g,const LearnData& d,Strength intensity,CompressionFlavor f){
   if(g.status!=GuessStatus::Ready||f==CompressionFlavor::Adaptive)return;
   const int rank=strengthRank(intensity);
@@ -1036,6 +1084,7 @@ inline void calibrateNamedModel(Guess& g,const LearnData& d,Strength intensity,C
     const bool upward=f==CompressionFlavor::Upward;
     const auto dist=modelDistribution(d,b,upward||styleRms(f),!upward);
     if(dist.windows<10)continue;
+    refineNamedInternalTiming(q,upward||styleRms(f)?dist:modelDistribution(d,b,true,true),f);
     const double motion=std::max(0.,dist.loud-dist.quiet);
     if(upward){
       // Do not chase the bottom of a quiet, nearly constant signal. Lift

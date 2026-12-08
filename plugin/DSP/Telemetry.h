@@ -13,7 +13,7 @@ using MeterValues=std::array<float,MeterCount>;
 class Telemetry {
   static_assert(std::atomic<unsigned>::is_always_lock_free,"lock-free indices required");
   static_assert(std::atomic<float>::is_always_lock_free,"lock-free meters required");
-  std::array<SpectrumFrame,4> queue{}; SpectrumFrame building{};
+  std::array<SpectrumFrame,8> queue{}; SpectrumFrame building{};
   std::atomic<unsigned> read{0},write{0},serial{0};
   std::array<std::atomic<float>,MeterCount> meter{};
   std::array<std::atomic<float>,spectralCells> spectralMeter{},internalCenterMeter{};
