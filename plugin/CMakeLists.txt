@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(RubberDuck VERSION 0.1.68 LANGUAGES C CXX)
+project(RubberDuck VERSION 0.1.73 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(MB4_PLUGIN "Build iPlug2 VST3" OFF)
@@ -181,17 +181,6 @@ add_test(NAME mb4_r063 COMMAND mb4_r063_tests)
 add_executable(mb4_r064_tests Tests/r064.cpp)
 add_test(NAME mb4_r064 COMMAND mb4_r064_tests)
 
-# Regression fixtures create multiple full-size engine/FFT states by value.
-# Reserve sufficient stack on MSVC test executables only, not the plugin.
-if(MSVC)
-  get_property(_mb4_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
-  foreach(_target IN LISTS _mb4_targets)
-    if(_target MATCHES "^mb4_.*tests$")
-      target_link_options(${_target} PRIVATE /STACK:8388608)
-    endif()
-  endforeach()
-endif()
-
 add_executable(mb4_r065_tests Tests/r065.cpp)
 add_test(NAME mb4_r065 COMMAND mb4_r065_tests)
 add_executable(mb4_r066_tests Tests/r066.cpp)
@@ -202,3 +191,27 @@ add_test(NAME mb4_r067 COMMAND mb4_r067_tests)
 
 add_executable(mb4_r068_tests Tests/r068.cpp)
 add_test(NAME mb4_r068 COMMAND mb4_r068_tests)
+
+add_executable(mb4_r069_tests Tests/r069.cpp)
+add_test(NAME mb4_r069 COMMAND mb4_r069_tests)
+
+add_executable(mb4_r070_tests Tests/r070.cpp)
+add_test(NAME mb4_r070 COMMAND mb4_r070_tests)
+
+# Regression fixtures create multiple full-size engine/FFT states by value.
+# Reserve sufficient stack on MSVC test executables only, not the plugin.
+if(MSVC)
+  get_property(_mb4_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(_target IN LISTS _mb4_targets)
+    if(_target MATCHES "^mb4_.*tests$")
+      target_link_options(${_target} PRIVATE /STACK:8388608)
+    endif()
+  endforeach()
+endif()
+add_executable(mb4_r071_tests Tests/r071.cpp)
+add_test(NAME mb4_r071 COMMAND mb4_r071_tests)
+add_executable(mb4_r073_tests Tests/r073.cpp)
+add_test(NAME mb4_r073 COMMAND mb4_r073_tests)
+if(MSVC)
+  target_link_options(mb4_r073_tests PRIVATE /STACK:8388608)
+endif()

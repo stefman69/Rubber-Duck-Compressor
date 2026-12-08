@@ -11,6 +11,16 @@ int main(){try{
     auto ext=bad;ext.band[0].source=ExternalFull;auto extGood=good;extGood.band[0].source=ExternalFull;OutputReview side(c,base,ext,extGood,true,Strength::Moderate);while(!side.advance()){}check(side.softened()&&side.acceptable(),"external extreme reduction guarded");
   }
   {auto c=capture(48000);Settings ref;ref.count=1;ref.band[0].source=InternalFull;Guess g,e;auto& q=g.bands[0];q.selected=true;q.ratio=8;q.range=12;q.threshold=-40;auto original=q;softenRecommendation(g,e,1);auto make=[&](const GuessBand& q){auto s=ref;s.band[0].ratio=q.ratio;s.band[0].range=q.range;s.band[0].threshold=q.threshold;return s;};OutputReview r(c,ref,make(original),make(q),false,Strength::Moderate);while(!r.advance()){}check(r.softened()&&!r.acceptable(),"real one-step softening improves but unsafe result still needs manual approval");std::cout<<"Actual softening "<<r.original().rmsDb()-r.reference().rmsDb()<<" -> "<<r.chosen().rmsDb()-r.reference().rmsDb()<<" dB (caution remains)\n";}
+  {auto c=capture(48000.);Settings ref;ref.count=1;ref.output=13.5;Settings limited=ref;limited.peakProtection=2;
+    OutputReview standard(c,ref,limited,limited,false,Strength::Moderate),limiter(c,ref,limited,limited,false,Strength::Moderate,CompressionFlavor::Limiting);
+    while(!standard.advance()){}while(!limiter.advance()){}
+    check(limiter.chosen().guardReduction>1.&&limiter.chosen().guardReduction<6.,"intentional moderate limiter guard activity");
+    check(!standard.acceptable()&&limiter.acceptable(),"only limiter style permits intentional bounded guard activity");
+    ref.output=24.;limited=ref;limited.peakProtection=2;
+    OutputReview extreme(c,ref,limited,limited,false,Strength::Moderate,CompressionFlavor::Limiting);while(!extreme.advance()){}
+    check(extreme.chosen().guardReduction>6.&&!extreme.acceptable(),"limiter still guards excessive limiting");
+    OutputReview external(c,ref,limited,limited,true,Strength::Moderate,CompressionFlavor::Limiting);while(!external.advance()){}check(!external.acceptable(),"external guard stays conservative");
+    std::cout<<"PASS R072 limiter-aware output review: "<<limiter.chosen().guardReduction<<" dB intentional guard\n";}
   ReviewCapture c;auto f=std::make_unique<SpectrumFrame>();f->rate=48000;f->sequence=1;c.append(*f);f->sequence=3;c.append(*f);check(c.samples.size()==FFTSize&&!c.usable(),"dropped frame not concatenated");Settings s;OutputReview absent(std::move(c),s,s,s,false,Strength::Light);check(absent.complete()&&!absent.usable(),"missing capture not certified");
   Guess g,e;g.bands[0].selected=true;g.bands[0].ratio=5;g.bands[0].range=20;g.bands[0].focus.depth=30;g.bands[0].focus.hz=440;softenRecommendation(g,e,1);check(g.bands[0].ratio==3.6&&g.bands[0].focus.hz==440&&g.bands[0].focus.depth==19.5,"soften only strength not frequency");
   std::cout<<"PASS R058 bounded output review\n";

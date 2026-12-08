@@ -37,24 +37,27 @@ class OutputReview {
   std::array<ReviewMetrics,3> metrics{};
   std::vector<double> levels;
   size_t pos=0,warmup=0,window=1; int stage=0;
-  bool external=false,done=false,valid=false;Strength strength;
+  bool external=false,done=false,valid=false;Strength strength;CompressionFlavor flavor;
   double lo=0,hi=0;
   void beginStage(){engine->reset(capture.rate);engine->set(settings[stage]);pos=0;}
   double score(const ReviewMetrics& m)const{
     const auto& r=metrics[0];if(!m.finite||!m.n)return 1e9;
     const double change=m.rmsDb()-r.rmsDb();
     // Intensity-aware guardrails, not a target loudness or an aesthetic score.
-    const double maxLoss=external?std::array<double,4>{5,9,15,24}[int(strength)]:std::array<double,4>{3,5,12,20}[int(strength)];
+    const double maxLoss=external?std::array<double,4>{5,9,15,24}[int(strength)]:std::array<double,4>{3,5,20,38}[int(strength)];
     const double maxBoost=std::array<double,4>{3,5,7,9}[int(strength)];
     double s=std::max(0.,-change-maxLoss)+std::max(0.,change-maxBoost);
-    s+=std::max(0.,m.guardReduction-1.);
+    // In Limiter style, the sample-peak guard is an intentional stage.
+    // Bound its workload instead of rejecting all purposeful peak limiting.
+    const double guardBudget=!external&&limitingStyle(flavor)?std::array<double,4>{3.,6.,9.,12.}[int(strength)]:1.;
+    s+=std::max(0.,m.guardReduction-guardBudget);
     s+=2.*std::max(0.,m.peakDb()-std::max(-.3,r.peakDb())-.2);
     // Only compare dynamic contrast when both groups actually contain signal.
-    if(!external&&r.quietN&&r.loudN&&r.contrast()>6.)s+=std::max(0.,r.contrast()-m.contrast()-std::array<double,4>{3,5,11,18}[int(strength)]);
+    if(!external&&r.quietN&&r.loudN&&r.contrast()>6.)s+=std::max(0.,r.contrast()-m.contrast()-std::array<double,4>{3,5,18,32}[int(strength)]);
     return s;
   }
 public:
-  OutputReview(ReviewCapture c,Settings reference,Settings candidate,Settings softened,bool ext,Strength s):capture(std::move(c)),engine(std::make_unique<Engine>()),settings{{reference,candidate,softened}},external(ext),strength(s){
+  OutputReview(ReviewCapture c,Settings reference,Settings candidate,Settings softened,bool ext,Strength s,CompressionFlavor f=CompressionFlavor::Adaptive):capture(std::move(c)),engine(std::make_unique<Engine>()),settings{{reference,candidate,softened}},external(ext),strength(s),flavor(f){
     if(!capture.usable()){done=true;return;}
     warmup=size_t(capture.rate*.35);window=std::max(size_t(1),size_t(capture.rate*.020));
     double sideEnergy=0.;for(size_t i=0;i<capture.samples.size();i+=window){double p=0;size_t n=0;for(size_t j=i;j<std::min(i+window,capture.samples.size());++j){const auto& x=capture.samples[j];for(float v:x)if(!std::isfinite(v)){done=true;return;}p+=(double(x[0])*x[0]+double(x[1])*x[1])*.5;sideEnergy+=(double(x[2])*x[2]+double(x[3])*x[3])*.5;++n;}levels.push_back(p/n);}
@@ -67,7 +70,7 @@ public:
     const auto until=std::chrono::steady_clock::now()+std::chrono::duration<double,std::milli>(maxMs);
     while(!done&&maxSamples--){const auto& x=capture.samples[pos];auto y=engine->tick(x[0],x[1],x[2],x[3],external);auto& m=metrics[stage];
       if(!std::isfinite(y[0])||!std::isfinite(y[1]))m.finite=false;
-      else if(pos>=warmup){const double p=(y[0]*y[0]+y[1]*y[1])*.5;m.power+=p;++m.n;m.guardReduction=std::max(m.guardReduction,-engine->peakReduction());m.peak=std::max({m.peak,std::abs(y[0]),std::abs(y[1])});const auto l=levels[pos/window];if(l>=hi){m.loudPower+=p;++m.loudN;}else if(lo>1e-10&&l<=lo&&l>1e-10){m.quietPower+=p;++m.quietN;}}
+      else if(pos>=warmup){const double p=(y[0]*y[0]+y[1]*y[1])*.5;m.power+=p;++m.n;m.guardReduction=std::max(m.guardReduction,-engine->peakReduction());m.peak=std::max({m.peak,std::abs(y[0]),std::abs(y[1])});const auto delay=settings[stage].peakAlgorithm?size_t(TruePeakGuard::latencySamples(capture.rate)):0u;const auto l=levels[(pos>delay?pos-delay:0)/window];if(l>=hi){m.loudPower+=p;++m.loudN;}else if(lo>1e-10&&l<=lo&&l>1e-10){m.quietPower+=p;++m.quietN;}}
       if(++pos==capture.samples.size()){
         if(stage==0&&!m.finite){valid=false;done=true;break;}
         if(stage==1&&score(m)<=.01){done=true;break;}
@@ -85,7 +88,10 @@ public:
   const ReviewMetrics& original()const{return metrics[1];}
   const ReviewMetrics& chosen()const{return metrics[softened()?2:1];}
 };
-inline void softenRecommendation(Guess& g,Guess& extras,int count){
-  for(int b=0;b<count;++b){auto& q=g.bands[b];auto& e=extras.bands[b];if(q.selected){q.ratio=1.+.65*(q.ratio-1.);q.range*=.65;q.focus.depth*=.65;q.glue*=.65;q.autoMakeup*=.65;q.warmth*=.80;}if(e.selected){e.glue*=.65;e.autoMakeup*=.65;e.warmth*=.80;}}
+inline void softenRecommendation(Guess& g,Guess& extras,int count,CompressionFlavor flavor=CompressionFlavor::Adaptive){
+  for(int b=0;b<count;++b){auto& q=g.bands[b];auto& e=extras.bands[b];if(q.selected){if(limitingStyle(flavor)&&q.source<ExternalBand){
+      const double desired=.65*std::max(0.,-curve(q.peak,q.threshold,q.ratio,q.knee,q.range));
+      q.range*=.65;q.threshold=internalThreshold(q.peak,std::min(desired,q.range),q.ratio,q.knee,q.range);
+    }else{q.ratio=1.+.65*(q.ratio-1.);q.range*=.65;}q.focus.depth*=.65;q.glue*=.65;q.autoMakeup*=.65;q.warmth*=.80;}if(e.selected){e.glue*=.65;e.autoMakeup*=.65;e.warmth*=.80;}}
 }
 }

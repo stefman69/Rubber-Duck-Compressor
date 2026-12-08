@@ -16,6 +16,30 @@ inline double curve(double level,double threshold,double ratio,double knee,doubl
   else if(x>0.) g=slope*x;
   return std::max(-range,g);
 }
+enum DynamicsResponse { StandardResponse, OpticalResponse, MuResponse };
+// Smoothly increasing effective ratio above the knee. At low excess the
+// compressor approaches a gentle 1.5:1 law; at high excess it approaches the
+// chosen ratio. Integrate the slope to keep the transfer monotonic.
+inline double muCurve(double level,double threshold,double ratio,double knee,double range){
+  const double x=level-threshold;
+  const double d=knee>0.&&x<knee*.5?std::max(0.,x+knee*.5)*std::max(0.,x+knee*.5)/(2.*knee):std::max(0.,x);
+  const double slope=1.-1./std::max(1.,ratio), gentle=std::min(slope,1./3.);
+  constexpr double transition=12.;
+  const double cut=gentle*d+(slope-gentle)*(d-transition*(-std::expm1(-d/transition)));
+  return -std::min(std::max(0.,range),std::max(0.,cut));
+}
+// Two release components share the attack but recover independently. A slow
+// optical memory builds while compressing and decays over longer phrases.
+struct OpticalEnvelope {
+  double fast=0.,slow=0.,memory=0.,fastPole=0.,slowShort=0.,slowLong=0.,charge=0.,discharge=0.; bool active=false;
+  void prepare(double ms,double rate){fastPole=pole(std::clamp(ms*.23,55.,110.),rate);slowShort=pole(std::max(250.,ms*1.8),rate);slowLong=pole(std::max(1000.,ms*7.),rate);charge=pole(350.,rate);discharge=pole(1500.,rate);}
+  double step(double target,double current,double attack){if(!active){fast=slow=current;memory=0.;active=true;}
+    const double demand=std::clamp(-target/6.,0.,1.); const double m=demand>memory?charge:discharge;memory=demand+m*(memory-demand);
+    fast=target+(target<fast?attack:fastPole)*(fast-target);
+    slow=target+(target<slow?attack:slowShort+(slowLong-slowShort)*memory)*(slow-target);
+    return .5*(fast+slow);
+  }
+};
 struct Coeff { double b0=1,b1=0,b2=0,a1=0,a2=0; };
 struct Biquad { double z1=0,z2=0; double tick(double x,const Coeff& c){
   double y=c.b0*x+z1; z1=c.b1*x-c.a1*y+z2; z2=c.b2*x-c.a2*y;
@@ -136,7 +160,7 @@ inline double glueBudget(const Band& b){return b.spectral&&b.source==InternalBan
 inline double glueAdaptiveThreshold(double power){return std::clamp(10.*std::log10(std::max(power,1e-24))-10.,-85.,-20.);}
 enum SaturationCharacter { OriginalColor, TubeColor, TapeColor, TransformerColor, SaturationCharacterCount };
 inline constexpr const char* saturationCharacterNames[]={"Original","Tube-inspired","Tape-inspired","Transformer-inspired"};
-struct Settings { std::array<double,3> cross{120,800,4000}; std::array<Band,4> band{}; double output=0, masterMix=1, glueLink=0., detectorHP=0., detectorLP=0.; int audition=-1,count=4, saturationCharacter=OriginalColor, saturationOversampling=0, peakProtection=0; };
+struct Settings { std::array<double,3> cross{120,800,4000}; std::array<Band,4> band{}; double output=0, masterMix=1, glueLink=0., detectorHP=0., detectorLP=0.; int audition=-1,count=4, saturationCharacter=OriginalColor, saturationOversampling=0, peakProtection=0, dynamicsResponse=StandardResponse, peakAlgorithm=0; };
 // Internal compression uses a short recovery after isolated hits and a
 // slower recovery after sustained gain reduction. All coefficients are
 // prepared at block rate. The user's release remains the nominal time.
@@ -318,7 +342,7 @@ struct DetailState {
     return amp(gainDb);
   }
 };
-struct BandState { double localPeakGlue=0.,appliedGlue=0.;bool peakGlueActive=false;double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,glueAverage=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0; RecoveryTiming recovery{},peakRecovery{}; ExternalTiming external{},externalPeak{}; };
+struct BandState { double localPeakGlue=0.,appliedGlue=0.;bool peakGlueActive=false;double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,glueAverage=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0; RecoveryTiming recovery{},peakRecovery{}; OpticalEnvelope optical{}; ExternalTiming external{},externalPeak{}; };
 #include "Spectral.h"
 // Manual depth is a requested dynamic attenuation, not merely a ceiling.
 // Use a fixed 12 dB engagement span: at sufficient trigger level the full
@@ -371,10 +395,11 @@ class EngineCore {
   bool initialized=false, sideWasConnected=false;
   std::array<double,5> listen{1,0,0,0,0};
   Quad effective{}, detector{};
+  std::array<double,2> preTrim{};
   void updateFilters(){for(int i=0;i<3;++i)filters[i].set(current[i],sr);}
 public:
   void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); linkedDrive=linkedMix=0.;linkedAttack=pole(20.,sr);linkedRelease=pole(100.,sr);rmsPole=pole(10,sr); glueAveragePole=pole(400,sr); main={};side={};state={};detectorEQ={};focus={};makeupMatch={};for(auto& m:makeupMatch)m.prepare(sr);warmth={};for(auto& w:warmth)w.prepare(sr);detail={};for(auto& d:detail)d.prepare(sr);spectral.reset(sr);internalPeaks.reset(sr); initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
-  void clearInternalMode(int band){auto& s=state[band];s.reduction=s.history=s.extraGlue=s.gluePower=s.glueAverage=s.localPeakGlue=s.appliedGlue=0.;s.peakGlueActive=false;detectorEQ[band]={};internalPeaks.clearBandReduction(band);makeupMatch[band].clearMeasurement();makeupMatch[band].resetGain();}
+  void clearInternalMode(int band){auto& s=state[band];s.reduction=s.history=s.extraGlue=s.gluePower=s.glueAverage=s.localPeakGlue=s.appliedGlue=0.;s.peakGlueActive=false;s.optical.active=false;detectorEQ[band]={};internalPeaks.clearBandReduction(band);makeupMatch[band].clearMeasurement();makeupMatch[band].resetGain();}
   // New detector source must not inherit attenuation from a different signal.
   void clearSpectralMode(int band){clearInternalMode(band);spectral.clearBandReduction(band);}
   void clearDetectorMode(int band){clearSpectralMode(band);state[band].rmsPower=0.;detectorEQ[band]={};focus[band]={};warmth[band].clear();}
@@ -385,7 +410,7 @@ public:
     v.cross[0]=std::clamp(v.cross[0],20.,v.cross[1]/1.1);
     v.count=std::clamp(v.count,1,4);if(v.audition>=v.count)v.audition=-1;
     p=v;
-    for(int i=0;i<4;++i){auto& b=p.band[i]; auto& s=state[i]; s.attack=pole(std::max(.05,b.attack),sr);s.release=pole(std::max(1.,b.release),sr);s.glueAttack=pole(std::max(20.,b.attack),sr);s.glueRelease=pole(std::max(80.,b.release),sr);if(b.source<ExternalBand){const int hop=std::max(16,int(sr*.001));s.recovery.prepare(b.release,sr);s.peakRecovery.prepare(b.release,sr,hop);s.peakAttack=std::pow(s.attack,hop);}else{s.external.prepare(b.attack,b.release,sr);s.externalPeak.prepare(b.attack,b.release,sr,16);}if(s.source!=b.source||s.rms!=b.rms){s.rmsPower=0;s.history=0;if(s.source!=b.source){makeupMatch[i].clearMeasurement();makeupMatch[i].resetGain();warmth[i].clear();}s.source=b.source;s.rms=b.rms;}detectorEQ[i].configure(p.detectorHP,p.detectorLP,sr);}
+    for(int i=0;i<4;++i){auto& b=p.band[i]; auto& s=state[i]; s.attack=pole(std::max(.05,b.attack),sr);s.release=pole(std::max(1.,b.release),sr);s.glueAttack=pole(std::max(20.,b.attack),sr);s.glueRelease=pole(std::max(80.,b.release),sr);if(b.source<ExternalBand){const int hop=std::max(16,int(sr*.001));s.recovery.prepare(b.release,sr);if(p.dynamicsResponse==OpticalResponse)s.optical.prepare(b.release,sr);s.peakRecovery.prepare(b.release,sr,hop);s.peakAttack=std::pow(s.attack,hop);}else{s.external.prepare(b.attack,b.release,sr);s.externalPeak.prepare(b.attack,b.release,sr,16);}if(s.source!=b.source||s.rms!=b.rms){s.rmsPower=0;s.history=0;if(s.source!=b.source){makeupMatch[i].clearMeasurement();makeupMatch[i].resetGain();warmth[i].clear();}s.source=b.source;s.rms=b.rms;}detectorEQ[i].configure(p.detectorHP,p.detectorLP,sr);}
     if(!initialized){current=p.cross;updateFilters();output=p.output;masterMix=std::clamp(p.masterMix,0.,1.);bool any=false;for(int j=0;j<p.count;++j)any|=p.band[j].solo;for(int i=0;i<4;++i){state[i].blend=p.band[i].bypass?0:p.band[i].mix;state[i].solo=(!any||p.band[i].solo)?1:0;state[i].makeup=p.band[i].makeup;} listen={};listen[std::clamp(p.audition+1,0,4)]=1;initialized=true;}
   }
   std::array<double,2> tick(double l,double r,double sl,double srIn,bool sc,AnalysisSample* analysis=nullptr){
@@ -435,7 +460,10 @@ public:
       double power=std::max(x*x,y*y);s.rmsPower=power+rmsPole*(s.rmsPower-power);
       double level=v.rms?10.*std::log10(std::max(s.rmsPower,1e-24)):db(std::max(std::abs(x),std::abs(y)));
       detector[i]=v.rms?std::sqrt(std::max(s.rmsPower,0.)):std::max(std::abs(x),std::abs(y));
-      double target=spectralActive(v)?0.:curve(level,v.threshold,std::max(1.,v.ratio),std::max(0.,v.knee),std::max(0.,v.range));
+      const bool conventionalInternal=v.source<ExternalBand&&!spectralActive(v);
+      const bool optical=conventionalInternal&&p.dynamicsResponse==OpticalResponse;
+      if(!optical)s.optical.active=false;
+      double target=spectralActive(v)?0.:(conventionalInternal&&p.dynamicsResponse==MuResponse?muCurve(level,v.threshold,v.ratio,v.knee,v.range):curve(level,v.threshold,std::max(1.,v.ratio),std::max(0.,v.knee),std::max(0.,v.range)));
       const double glue=glueBudget(v),upperGlue=glueUpper(v.glue);
       if(upperGlue>0.){const double mp=std::max(a[i]*a[i],b[i]*b[i]);s.glueAverage=mp+glueAveragePole*(s.glueAverage-mp);}
       else s.glueAverage=0.;
@@ -455,7 +483,8 @@ public:
         s.reduction=linkedGain(i,s.localPeakGlue);s.peakGlueActive=true;
       }else{
         s.peakGlueActive=false;s.localPeakGlue=0.;
-        if(v.source<ExternalBand)s.reduction=s.recovery.step(target,s.reduction,s.attack,s.history);
+        if(optical)s.reduction=s.optical.step(target,s.reduction,s.attack);
+        else if(v.source<ExternalBand)s.reduction=s.recovery.step(target,s.reduction,s.attack,s.history);
         else s.reduction=s.external.step(target,s.reduction,s.history);
       }
       const double blend=v.bypass?0.:std::clamp(v.mix,0.,1.);s.blend=blend+smooth*(s.blend-blend);
@@ -595,8 +624,10 @@ public:
         const double rounded=f.flatBlend>0&&f.shapeBlend<1?f.rounded.tick(ch,x):bell;
         const double shaped=rounded+f.shapeBlend*(flat-rounded);wetOut[ch]=bell+f.flatBlend*(shaped-bell);}}
     output=p.output+smooth*(output-p.output); const double g=amp(output);
-    return {((dry[0]+masterMix*(wetOut[0]-dry[0]))*listen[0]+audition[0])*g,((dry[1]+masterMix*(wetOut[1]-dry[1]))*listen[0]+audition[1])*g};
+    preTrim={((dry[0]+masterMix*(wetOut[0]-dry[0]))*listen[0]+audition[0]),((dry[1]+masterMix*(wetOut[1]-dry[1]))*listen[0]+audition[1])};
+    return {preTrim[0]*g,preTrim[1]*g};
   }
+  std::array<double,2> compressionSignal()const{return preTrim;}
   Quad makeupGains()const{Quad g{};for(int b=0;b<p.count;++b)g[b]=db(makeupMatch[b].gain);return g;}
   Quad glueGains()const{Quad g{};for(int b=0;b<p.count;++b)g[b]=state[b].appliedGlue+(p.band[b].source==InternalBand&&p.band[b].spectral?state[b].reduction:0.);return g;}
   SpectralValues internalCenters()const{return internalPeaks.centers();}
@@ -623,22 +654,80 @@ public:
   }
   double reduction()const{return db(gain);}
 };
+// True-peak estimate from the post-trim waveform, not saturation oversampling.
+// Eight-phase windowed-sinc reconstruction; 5 ms delayed base-rate output.
+// A conservative 0.7 dB margin accounts for finite interpolation and gain motion.
+// This is a finite-bandwidth estimate, not a certification of every possible DAC.
+class TruePeakGuard {
+  static constexpr int taps=128, phases=8, capacity=4096;
+  std::array<std::array<double,taps>,phases-1> coefficients{};
+  std::array<std::array<double,capacity>,2> delay{};
+  std::array<std::array<double,2*taps>,2> history{};
+  int pos=0,hpos=0,latency=240,hold=0;
+  double gain=1.,held=1.,attack=0.,release=0.,applied=1.;
+  bool active=false;
+public:
+  static int latencySamples(double rate){return std::clamp(int(std::ceil(rate*.005)),taps+16,capacity-1);}
+  void reset(double rate){
+    latency=latencySamples(rate);attack=pole(.30,rate);release=pole(100.,rate);clear();
+    for(int phase=1;phase<phases;++phase){double sum=0.;auto& c=coefficients[phase-1];
+      for(int k=0;k<taps;++k){const double x=k-(taps/2-1)-double(phase)/phases;
+        const double w=.5+.5*std::cos(2*pi*x/taps);
+        c[k]=(std::abs(x)<1.e-12?1.:std::sin(pi*x)/(pi*x))*w;sum+=c[k];}
+      for(auto& v:c)v/=sum;
+    }
+  }
+  void clear(){delay={};history={};pos=hpos=hold=0;gain=held=applied=1.;active=false;}
+  std::array<double,2> tick(std::array<double,2> y,int mode){
+    if(!active){clear();active=true;}
+    std::array<double,2> z{};
+    const int read=(pos+capacity-latency)%capacity;
+    for(int ch=0;ch<2;++ch){z[ch]=delay[ch][read];delay[ch][pos]=y[ch];history[ch][hpos]=history[ch][hpos+taps]=y[ch];}
+    pos=(pos+1)%capacity;hpos=(hpos+1)%taps;
+    if(mode<=0){gain=held=applied=1.;hold=0;return z;} // retain delay for matched A/B and stable PDC
+    constexpr double limits[]={1.,.7079457843841379,.8912509381337456,.9660508789898133};
+    const double ceiling=limits[std::clamp(mode,1,3)]*.9225714271547631;
+    double peak=std::max(std::abs(y[0]),std::abs(y[1]));
+    for(int ch=0;ch<2;++ch){const auto* x=history[ch].data()+hpos;
+      for(const auto& c:coefficients){double v=0.;for(int k=0;k<taps;++k)v+=x[k]*c[k];peak=std::max(peak,std::abs(v));}}
+    const double target=peak>ceiling?ceiling/peak:1.;
+    // Hold the lowest requested gain until all samples in its interpolation
+    // neighbourhood have passed the delayed output. Smooth release thereafter.
+    if(target<held){held=target;hold=latency+taps;}
+    else if(target<=held*(1.+1.e-8)&&target<1.)hold=latency+taps;
+    else if(hold>0)--hold;else held=target;
+    gain=held+(held<gain?attack:release)*(gain-held);
+    // Additional sample-domain safety (normally inactive).
+    const double samplePeak=std::max(std::abs(z[0]),std::abs(z[1]));
+    const double g=samplePeak*gain>ceiling?ceiling/samplePeak:gain;
+    applied=g;return {z[0]*g,z[1]*g};
+  }
+  double reduction()const{return db(applied);}
+  void deactivate(){active=false;}
+};
 class Engine {
-  PeakGuard guard{};
+  PeakGuard guard{};TruePeakGuard trueGuard{};
   EngineCore core{}, previous{}; double rate=48000;int count=0,remaining=0,total=1;
-  Settings current{},pending{};bool queued=false;
+  Settings current{},pending{};bool queued=false;int outputPeakAlgorithm=0,outputPeakProtection=0;std::array<double,2> graphSignal{};
   unsigned changedModes(const Settings& p)const{unsigned mask=0;for(int b=0;b<count&&b<p.count;++b){const auto& a=current.band[b];const auto& z=p.band[b];if(a.source!=z.source||spectralActive(a)!=spectralActive(z))mask|=1u<<b;}return mask;}
 public:
-  void reset(double sr){rate=sr;guard.reset(sr);core.reset(sr);previous.reset(sr);count=remaining=0;queued=false;}
-  void set(Settings p){p.count=std::clamp(p.count,1,4);const auto modes=changedModes(p);const bool layout=count&&count!=p.count;
+  void reset(double sr){rate=sr;guard.reset(sr);trueGuard.reset(sr);core.reset(sr);previous.reset(sr);count=remaining=0;queued=false;outputPeakAlgorithm=outputPeakProtection=0;}
+  void set(Settings p){
+    // The output limiter follows the host latency mode immediately, even
+    // when a band-topology crossfade defers the other settings.
+    if(outputPeakAlgorithm!=p.peakAlgorithm){guard.reset(rate);trueGuard.deactivate();}
+    outputPeakAlgorithm=p.peakAlgorithm;outputPeakProtection=p.peakProtection;
+    p.count=std::clamp(p.count,1,4);const auto modes=changedModes(p);const bool layout=count&&count!=p.count;
     // A new topology during a fade is deferred, not allowed to interrupt it.
     // Latest settings win, including cancellation back to the current topology.
     if(remaining&&(layout||modes)){pending=p;queued=true;return;}
     queued=false;
     if(layout||modes){previous=core;if(layout)core.reset(rate);else for(int b=0;b<count;++b)if(modes&(1u<<b)){if(current.band[b].source!=p.band[b].source)core.clearDetectorMode(b);else if(p.band[b].source>=ExternalBand)core.clearSpectralMode(b);else core.clearInternalMode(b);}total=remaining=std::max(1,int(rate*.015));}
     current=p;count=p.count;core.set(p);}
-  std::array<double,2> tick(double l,double r,double sl,double sr,bool sc,AnalysisSample* a=nullptr){auto y=core.tick(l,r,sl,sr,sc,a);if(remaining){auto old=previous.tick(l,r,sl,sr,sc);const double t=1.-double(remaining--)/total;for(int i=0;i<2;++i)y[i]=old[i]+t*(y[i]-old[i]);if(!remaining&&queued){auto next=pending;set(next);}}return guard.tick(y,current.peakProtection);}
-  double peakReduction()const{return guard.reduction();}
+  std::array<double,2> tick(double l,double r,double sl,double sr,bool sc,AnalysisSample* a=nullptr){auto y=core.tick(l,r,sl,sr,sc,a);graphSignal=core.compressionSignal();if(remaining){auto old=previous.tick(l,r,sl,sr,sc);auto oldGraph=previous.compressionSignal();const double t=1.-double(remaining--)/total;for(int i=0;i<2;++i){y[i]=old[i]+t*(y[i]-old[i]);graphSignal[i]=oldGraph[i]+t*(graphSignal[i]-oldGraph[i]);}if(!remaining&&queued){auto next=pending;set(next);}}if(outputPeakAlgorithm)return trueGuard.tick(y,outputPeakProtection);trueGuard.deactivate();return guard.tick(y,outputPeakProtection);}
+  std::array<double,2> compressionSignal()const{return graphSignal;}
+  int limiterAlgorithm()const{return outputPeakAlgorithm;}
+  double peakReduction()const{return outputPeakAlgorithm?trueGuard.reduction():guard.reduction();}
   Quad makeupGains()const{return core.makeupGains();}
   Quad glueGains()const{return core.glueGains();}
   SpectralValues internalCenters()const{return core.internalCenters();}

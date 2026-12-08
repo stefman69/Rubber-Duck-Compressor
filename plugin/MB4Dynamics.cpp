@@ -18,9 +18,12 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
   GetParam(AutoGlue)->InitBool("Learn glue",false);
   GetParam(AutoRecovery)->InitBool("Learn volume recovery",false);
   GetParam(AutoWarmth)->InitBool("Learn saturation",false);
+  GetParam(AppliedDynamics)->InitEnum("Applied dynamics response",0,{"Standard","Optical","Variable-mu"});
+  GetParam(CompressionStyle)->InitInt("Automatic compression style",0,0,mb4::compressionStyleCount-1);
   GetParam(MainInstrument)->InitInt("Main instrument hint",0,0,mb4::instrumentCount-1);
   GetParam(DetectorHP)->InitDouble("Conventional detector high-pass",0.,0.,1000.,1.,"Hz");
-  GetParam(PeakProtection)->InitEnum("Output sample peak protection",0,{"Off","-3 dBFS","-1 dBFS","-0.3 dBFS"});
+  GetParam(PeakProtection)->InitEnum("Output peak ceiling",0,{"Off","-3 dB","-1 dB","-0.3 dB"});
+  GetParam(PeakAlgorithm)->InitEnum("Output limiter type",0,{"Sample peak","True peak (lookahead)"},IParam::kFlagCannotAutomate);
   GetParam(SaturationOS)->InitEnum("Saturation oversampling",0,{"Off (1x)","2x","4x"});
   GetParam(SaturationStyle)->InitEnum("Saturation character",0,{"Original","Tube-inspired","Tape-inspired","Transformer-inspired"});
   GetParam(DetectorLP)->InitDouble("Conventional detector low-pass",0.,0.,20000.,1.,"Hz");
@@ -76,21 +79,31 @@ void MB4Dynamics::OnIdle(){
   // VST3 main-thread idle timer is independent of window lifetime.
   // GUI display ticks may also pump this state, serially on the main thread.
   if(analysisDisplay&&(autoApplyLearn||analysisDisplay->token||analysisDisplay->review||analysisDisplay->reviewPending||analysisDisplay->manualPending||analysisDisplay->attached))analysisDisplay->pump(*this);
+#if IPLUG_DSP
+  syncLimiterLatency();
+#endif
   Plugin::OnIdle();
 }
 void MB4Dynamics::OnUIClose(){audition.store(-1);effectAudit.store(0);if(analysisDisplay)analysisDisplay->detach();Plugin::OnUIClose();}
 #endif
 #if IPLUG_DSP
-void MB4Dynamics::OnReset(){engine.reset(GetSampleRate());outputAudit.reset(GetSampleRate());analysisEngine.reset(GetSampleRate());analysisToken=0;telemetry.reset(GetSampleRate());learner.resetAudio();}
+void MB4Dynamics::syncLimiterLatency(){
+  const int mode=GetParam(PeakAlgorithm)->Value()>=.5?1:0;
+  const int latency=mode?mb4::TruePeakGuard::latencySamples(GetSampleRate()):0;
+  if(GetLatency()!=latency)SetLatency(latency);
+  activePeakAlgorithm.store(mode,std::memory_order_release);
+}
+void MB4Dynamics::OnReset(){syncLimiterLatency();engine.reset(GetSampleRate());outputAudit.reset(GetSampleRate());analysisEngine.reset(GetSampleRate());analysisToken=0;telemetry.reset(GetSampleRate());learner.resetAudio();}
 void MB4Dynamics::GetBusName(ERoute route,int bus,int,WDL_String& str) const{str.Set(route==ERoute::kOutput?"Output":bus==0?"Main Input":"Sidechain");}
 void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
-  mb4::Settings p;for(int i=0;i<3;++i)p.cross[i]=GetParam(i)->Value();p.output=GetParam(Output)->Value();p.masterMix=GetParam(MasterMix)->Value()/100.;p.glueLink=GetParam(GlueLink)->Value()/100.;p.detectorHP=GetParam(DetectorHP)->Value();p.detectorLP=GetParam(DetectorLP)->Value();p.saturationCharacter=int(GetParam(SaturationStyle)->Value());p.saturationOversampling=int(GetParam(SaturationOS)->Value());p.peakProtection=int(GetParam(PeakProtection)->Value());
+  mb4::Settings p;for(int i=0;i<3;++i)p.cross[i]=GetParam(i)->Value();p.output=GetParam(Output)->Value();p.masterMix=GetParam(MasterMix)->Value()/100.;p.glueLink=GetParam(GlueLink)->Value()/100.;p.detectorHP=GetParam(DetectorHP)->Value();p.detectorLP=GetParam(DetectorLP)->Value();p.saturationCharacter=int(GetParam(SaturationStyle)->Value());p.saturationOversampling=int(GetParam(SaturationOS)->Value());p.peakProtection=int(GetParam(PeakProtection)->Value());p.peakAlgorithm=activePeakAlgorithm.load(std::memory_order_acquire);p.dynamicsResponse=int(GetParam(AppliedDynamics)->Value());
   for(int b=0;b<4;++b){auto v=[&](int f){return GetParam(idx(b,f))->Value();};auto& a=p.band[b];
     a.threshold=v(Threshold);a.ratio=v(Ratio);a.attack=v(Attack);a.release=v(Release);a.knee=v(Knee);a.makeup=v(Makeup);a.range=v(Range);a.mix=v(Mix)/100.;a.source=int(v(Detector));a.rms=v(Mode)!=0;a.bypass=v(Bypass)!=0;a.solo=v(Solo)!=0;
     a.detail=GetParam(detailIdx(b))->Value()/100.;a.warmth=GetParam(warmthIdx(b))->Value()/100.;a.autoMakeup=GetParam(autoMakeupIdx(b))->Value()/100.;a.glue=GetParam(glueIdx(b))->Value();a.spectral=(a.source==mb4::InternalBand&&GetParam(wideIdx(b))->Value()==0.)||(a.source>=mb4::ExternalBand&&GetParam(spectralIdx(b))->Value()!=0);a.focus=GetParam(focusIdx(b,FocusEnable))->Value()!=0;a.manualFocus=GetParam(manualFocusIdx(b))->Value()!=0;a.fixedFocus=GetParam(fixedFocusIdx(b))->Value()!=0;a.focusHz=GetParam(focusIdx(b,FocusHz))->Value();a.focusQ=GetParam(focusIdx(b,FocusQ))->Value();a.focusDepth=GetParam(focusIdx(b,FocusDepth))->Value();a.focusWidth=GetParam(widthIdx(b))->Value();a.focusFlat=GetParam(shapeIdx(b))->Value()!=0;a.focusThreshold=GetParam(focusThresholdIdx(b))->Value();a.focusRatio=GetParam(focusRatioIdx(b))->Value();
   }
   p.count=int(GetParam(BandCount)->Value());
   p.audition=audition.load(std::memory_order_relaxed);
+  if(engine.limiterAlgorithm()!=p.peakAlgorithm){outputAudit.reset(GetSampleRate());effectAudit.store(0,std::memory_order_relaxed);}
   engine.set(p);
   const int audit=(!GetRenderingOffline()&&p.audition<0)?effectAudit.load(std::memory_order_relaxed):0;
   if(GetRenderingOffline())outputAudit.reset(GetSampleRate());
@@ -121,7 +134,8 @@ void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
     if(learning&&learner.capturing()){analysisEngine.tick(x[0],x[1],request.internal?x[0]:x[2],request.internal?x[1]:x[3],request.internal||layout.sideConnected(),&analysis);if(request.internal){analysis.narrowMeasured=true;analysis.narrowPeak=learnProbe.tick(x[0],x[1],learnSettings.cross,learnSettings.count);}learner.push(analysis);}
     if(ol)out[0][i]=sample(y[0]);if(orr)out[1][i]=sample(y[1]);
     if(playing){mb4::Quad gr{}, detector{},focus{},focusDetector{};for(int j=0;j<4;++j){gr[j]=engine.effectiveReduction(j);detector[j]=engine.detectorAmplitude(j);focus[j]=engine.focusReduction(j);focusDetector[j]=engine.focusDetector(j);}
-    telemetry.push(x[0],x[1],y[0],y[1],gr,x[2],x[3],mask,detector,focus,focusDetector);}
+    const auto graph=layout.adapt(engine.compressionSignal());
+    telemetry.push(x[0],x[1],y[0],y[1],gr,x[2],x[3],mask,detector,focus,focusDetector,&graph);}
   }
   effectAuditMilliDb.store(audit?outputAudit.milliDb():-120000,std::memory_order_relaxed);
   if(playing){telemetry.publishMakeup(engine.makeupGains());telemetry.publishGlue(engine.glueGains());telemetry.publishSpectral(engine.spectralGains());telemetry.publishInternalCenters(engine.internalCenters());}

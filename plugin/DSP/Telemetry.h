@@ -32,14 +32,14 @@ public:
   void observeRoute(unsigned mask,unsigned mainMask=3){if(!routeKnown||mask!=previousRouteMask||mainMask!=previousMainMask){routeKnown=true;previousRouteMask=mask;previousMainMask=mainMask;pos=0;envelope[8]=envelope[9]=0;meter[8].store(0,std::memory_order_relaxed);meter[9].store(0,std::memory_order_relaxed);sideMask.store(mask,std::memory_order_relaxed);routeGeneration.fetch_add(1,std::memory_order_release);}else sideMask.store(mask,std::memory_order_relaxed);}
   unsigned resetVersion()const{return resetGeneration.load(std::memory_order_acquire);}
   unsigned routeVersion()const{return routeGeneration.load(std::memory_order_acquire);}
-  void push(double l,double r,double ol,double or_,const Quad& gr,double sl=0,double sr=0,unsigned mask=0,const Quad& detector={},const Quad& focus={},const Quad& focusDetector={}){
+  void push(double l,double r,double ol,double or_,const Quad& gr,double sl=0,double sr=0,unsigned mask=0,const Quad& detector={},const Quad& focus={},const Quad& focusDetector={},const std::array<double,2>* graph=nullptr){
     if(!transportRunning())return;
     if(!(mask&1)&&!(mask&2)){sl=sr=0;envelope[8]=envelope[9]=0;}
     sideMask.store(mask,std::memory_order_relaxed);
     const std::array<double,MeterCount> values{std::abs(l),std::abs(r),std::abs(ol),std::abs(or_),-gr[0],-gr[1],-gr[2],-gr[3],std::abs(sl),std::abs(sr),detector[0],detector[1],detector[2],detector[3],-focus[0],-focus[1],-focus[2],-focus[3],focusDetector[0],focusDetector[1],focusDetector[2],focusDetector[3]};
     for(int j=0;j<MeterCount;++j)envelope[j]=std::max(values[j],envelope[j]*decay);
     if(++interval>=std::max(1,int(rate/60))){for(int j=0;j<MeterCount;++j)meter[j].store(float(envelope[j]),std::memory_order_relaxed);serial.fetch_add(1,std::memory_order_release);interval=0;}
-    building.l[pos]=float(l);building.r[pos]=float(r);building.sl[pos]=float(sl);building.sr[pos]=float(sr);building.ol[pos]=float(ol);building.orr[pos]=float(or_);
+    building.l[pos]=float(l);building.r[pos]=float(r);building.sl[pos]=float(sl);building.sr[pos]=float(sr);building.ol[pos]=float(graph?(*graph)[0]:ol);building.orr[pos]=float(graph?(*graph)[1]:or_);
     if(++pos==FFTSize){pos=0;building.sequence=++frameSequence;building.rate=rate;building.routeGeneration=routeVersion();building.resetGeneration=resetVersion();const unsigned w=write.load(std::memory_order_relaxed),next=(w+1)%queue.size();if(next!=read.load(std::memory_order_acquire)){queue[w]=building;write.store(next,std::memory_order_release);}}
   }
   unsigned meters(MeterValues& dest)const{auto s=serial.load(std::memory_order_acquire);for(int j=0;j<MeterCount;++j)dest[j]=meter[j].load(std::memory_order_relaxed);return s;}

@@ -619,28 +619,34 @@ inline void guideInternal(Guess& g,Instrument main,Strength strength){
     q.warmth=std::clamp(q.warmth*blendHint(1.,p.warmth,w),0.,.70);
   }
 }
+// Internal Aggressive now starts from the former Heavy acoustic calibration.
+inline Strength internalCalibrationStrength(Strength s){return s==Strength::Aggressive?Strength::Heavy:s;}
 // Production-only internal strength refinement, after acoustic profiling and
 // optional instrument hints. External overlap policy and measured roles stay
 // intact. Increase the wet target, rather than forcing a threshold preset.
 inline void strengthenInternal(Guess& g,Strength strength){
   if(g.status!=GuessStatus::Ready)return;
-  const int m=std::clamp(int(strength),0,3);
-  constexpr double scale[]={1.28,1.65,2.25,3.1},extra[]={.18,.45,1.0,2.0};
-  constexpr double ratioScale[]={1.08,1.18,1.45,1.8},wetExtra[]={.03,.06,.10,.15};
-  constexpr double recoveryScale[]={.95,.80,.55,.32};
-  constexpr double targetFloor[]={.85,2.5,5.5,10.5},rangeCeiling[]={8.,16.,30.,48.};
-  constexpr double wetFloor[]={.78,.86,.94,.99},ratioFloor[]={1.4,2.,3.4,6.};
+  const int m=strength==Strength::Heavy?4:strength==Strength::Aggressive?3:std::clamp(int(strength),0,1);
+  constexpr double scale[]={1.28,1.65,2.25,3.1,4.1},extra[]={.18,.45,1.0,2.0,3.0};
+  constexpr double ratioScale[]={1.08,1.18,1.45,1.8,2.6},wetExtra[]={.03,.06,.10,.15,.20};
+  constexpr double recoveryScale[]={.95,.80,.55,.32,.18};
+  constexpr double targetFloor[]={.85,2.5,5.5,10.5,21.},rangeCeiling[]={8.,16.,30.,48.,64.};
+  constexpr double wetFloor[]={.78,.86,.94,.99,1.},ratioFloor[]={1.4,2.,3.4,6.,12.};
   for(auto& q:g.bands){if(!q.selected||q.source>=ExternalBand||q.ratio<=1.||q.range<=0.)continue;
     const double oldRef=q.peak+q.detectorCorrection;
     const double original=-curve(oldRef,q.threshold,q.ratio,q.knee,q.range);
     if(original<=0.)continue;
     // Strong modes control the occupied band, not only a single harmonic.
-    // Aggressive retains precise peak compression on short hits.
-    if(q.source==InternalBand&&(m==3||(m==2&&q.character.kind!=SignalKind::ShortHits))){
+    // Both strong modes favor broad band dynamics.
+    if(q.source==InternalBand&&m>=3){
       if(!q.wide){q.wide=true;q.detectorCorrection=0.;}
     }
-    const double ref=q.peak+q.detectorCorrection;
-    const double desired=std::min(rangeCeiling[m]-.01,std::max(original*scale[m]+extra[m],targetFloor[m]+(m>=2?.20*std::min(15.,q.character.spread):0.)));
+    // Heavy fits a substantial reduction at the measured note body, not just
+    // the 92nd-percentile peak. A narrow isolated harmonic must not determine
+    // the threshold for an otherwise quieter phrase. Preserve absolute level
+    // tracking: a quieter copy shifts this threshold downward by the same dB.
+    const double ref=m==4?q.peak-std::clamp(q.character.spread,0.,18.):q.peak+q.detectorCorrection;
+    const double desired=std::min(m==4?32.:rangeCeiling[m]-.01,std::max(original*scale[m]+extra[m],targetFloor[m]+(m>=2?.20*std::min(15.,q.character.spread):0.)));
     q.range=std::min(rangeCeiling[m],std::max(q.range*scale[m]+extra[m],desired*1.22));
     q.ratio=std::min(20.,std::max(ratioFloor[m],1.+(q.ratio-1.)*ratioScale[m]));
     q.threshold=internalThreshold(ref,std::min(q.range-.01,desired),q.ratio,q.knee,q.range);
@@ -763,4 +769,56 @@ inline void recommendExternalMix(Guess& core,const Guess& extras,Instrument main
 }
 // No automatic overwrite if the user/host changed parameters during learning.
 template<size_t N> inline bool unchanged(const std::array<double,N>& a,const std::array<double,N>& b){for(size_t i=0;i<N;++i)if(std::abs(a[i]-b[i])>1e-8)return false;return true;}
+// Styles are measured-audio recommendation policies, not hardware circuit models.
+enum class CompressionFlavor { Adaptive, FET, Limiting, Downward, Upward, Parallel, VCA, Optical, VariableMu, Tape, TrueLimiting };
+inline constexpr int compressionStyleCount=11;
+inline constexpr std::array<const char*,compressionStyleCount> compressionStyleNames{{"Adaptive multiband","1176 / FET-inspired","Sample-peak limiter","Downward","Upward / detail","Parallel / punch","VCA bus","Optical-inspired","Variable-mu-inspired","Vintage tape-inspired","True-peak limiter"}};
+inline CompressionFlavor compressionFlavor(int i){return CompressionFlavor(std::clamp(i,0,compressionStyleCount-1));}
+inline bool limitingStyle(CompressionFlavor f){return f==CompressionFlavor::Limiting||f==CompressionFlavor::TrueLimiting;}
+inline int preferredStyleBands(CompressionFlavor f){switch(f){case CompressionFlavor::Adaptive:return 0;case CompressionFlavor::Upward:case CompressionFlavor::Downward:return 4;case CompressionFlavor::Parallel:case CompressionFlavor::Tape:return 2;default:return 1;}}
+inline int styleResponse(CompressionFlavor f){return f==CompressionFlavor::Optical?OpticalResponse:f==CompressionFlavor::VariableMu?MuResponse:StandardResponse;}
+inline int styleColor(CompressionFlavor f,int current){switch(f){case CompressionFlavor::Adaptive:return current;case CompressionFlavor::Optical:case CompressionFlavor::VariableMu:return TubeColor;case CompressionFlavor::Tape:return TapeColor;case CompressionFlavor::FET:return TransformerColor;default:return OriginalColor;}}
+inline bool styleRms(CompressionFlavor f){return f==CompressionFlavor::Optical||f==CompressionFlavor::VariableMu||f==CompressionFlavor::Tape;}
+inline double styleThreshold(double ref,double target,double ratio,double knee,double range,CompressionFlavor f){
+  if(f!=CompressionFlavor::VariableMu)return internalThreshold(ref,target,ratio,knee,range);
+  double lo=minThreshold,hi=0.;for(int i=0;i<32;++i){const double mid=(lo+hi)*.5;if(-muCurve(ref,mid,ratio,knee,range)>target)lo=mid;else hi=mid;}return (lo+hi)*.5;
+}
+inline double styledDetail(const GuessBand& q,Strength intensity,CompressionFlavor f){
+  if(!q.selected||q.source>=ExternalBand)return 0.;
+  const int m=int(intensity);const double base=detailRecommendation(q,intensity);
+  switch(f){case CompressionFlavor::Upward:return std::array<double,4>{.38,.60,.82,1.}[m];case CompressionFlavor::Downward:case CompressionFlavor::Limiting:case CompressionFlavor::TrueLimiting:return 0.;case CompressionFlavor::Parallel:return 0.;case CompressionFlavor::Optical:case CompressionFlavor::VariableMu:case CompressionFlavor::Tape:return base*.20;case CompressionFlavor::VCA:case CompressionFlavor::FET:return base*.15;default:return base;}
+}
+inline void applyCompressionFlavor(Guess& g,Strength intensity,CompressionFlavor f,bool external){
+  if(f==CompressionFlavor::Adaptive||g.status!=GuessStatus::Ready)return;
+  const int m=int(intensity);
+  for(auto& q:g.bands){if(!q.selected)continue;
+    // Sidechain retains measured frequency conflicts, range and blend. Styles
+    // influence response timing only, not whether another instrument needs space.
+    const double oldRef=q.peak+(q.wide?0.:q.detectorCorrection);
+    const double reduction=std::max(0.,-curve(oldRef,q.threshold,q.ratio,q.knee,q.range));
+    double target=reduction;
+    switch(f){
+      case CompressionFlavor::FET:q.attack=std::array<double,4>{.8,.5,.25,.1}[m];q.release=std::array<double,4>{120,95,70,50}[m];if(!external){q.ratio=std::array<double,4>{4,4,8,20}[m];q.knee=2.;q.warmth=std::max(q.warmth,.12+.10*m);q.autoMakeup*=.35;q.glue=0.;q.mix=1.;}break;
+      case CompressionFlavor::TrueLimiting:case CompressionFlavor::Limiting:q.attack=.1;q.release=std::array<double,4>{100,85,65,50}[m];if(!external){q.ratio=20.;q.knee=1.;q.mix=1.;q.glue=0.;q.autoMakeup=0.;q.warmth=0.;}break;
+      case CompressionFlavor::Downward:if(!external){q.glue=q.autoMakeup=q.warmth=0.;q.mix=1.;}break;
+      case CompressionFlavor::Upward:if(!external){q.ratio=1.;q.range=0.;q.glue=q.autoMakeup=q.warmth=0.;q.mix=1.;q.focus={};}break;
+      case CompressionFlavor::Parallel:q.attack=std::array<double,4>{10,6,3,1}[m];q.release=std::array<double,4>{150,120,90,65}[m];if(!external){q.ratio=std::array<double,4>{4,6,10,16}[m];q.mix=std::array<double,4>{.28,.45,.62,.78}[m];target=std::max(target, std::array<double,4>{4,8,15,24}[m]);q.autoMakeup=0.;q.glue=0.;q.warmth=0.;}break;
+      case CompressionFlavor::VCA:q.attack=std::array<double,4>{30,20,10,5}[m];q.release=std::array<double,4>{180,140,100,80}[m];if(!external){q.ratio=std::array<double,4>{1.5,2,4,8}[m];q.knee=6.;q.glue=0.;q.warmth*=.15;q.autoMakeup*=.25;q.mix=1.;target=std::min(std::max(target*.75,1.),std::array<double,4>{2.,4.,8.,14.}[m]);}break;
+      case CompressionFlavor::Optical:q.attack=std::array<double,4>{35,25,18,10}[m];q.release=std::array<double,4>{500,400,320,250}[m];if(!external){q.ratio=std::array<double,4>{2,3,4,6}[m];q.knee=16.;q.autoMakeup=std::min(q.autoMakeup,.25);q.glue=0.;q.mix=1.;q.warmth=std::max(.10,q.warmth*.55);target=std::min(target*.8,std::array<double,4>{3.,6.,10.,16.}[m]);}break;
+      case CompressionFlavor::VariableMu:q.attack=std::array<double,4>{40,30,20,12}[m];q.release=std::array<double,4>{450,350,250,180}[m];if(!external){q.ratio=std::array<double,4>{1.5,2,3.5,6}[m];q.knee=22.;q.warmth=std::max(q.warmth,.15+.08*m);q.glue=0.;q.autoMakeup*=.4;q.mix=1.;target=std::min(target*.8,std::array<double,4>{2.,4.,7.,10.}[m]);}break;
+      case CompressionFlavor::Tape:q.attack=std::array<double,4>{20,12,6,3}[m];q.release=std::array<double,4>{220,170,120,90}[m];if(!external){q.ratio=std::array<double,4>{1.5,2,3,5}[m];q.knee=20.;q.warmth=std::max(q.warmth,.25+.14*m);q.glue=0.;q.autoMakeup*=.25;q.mix=1.;target=std::min(target*.65,std::array<double,4>{2.,4.,7.,12.}[m]);}break;
+      default:break;
+    }
+    if(external)continue;
+    q.source=InternalBand;q.wide=true;q.detectorCorrection=0.;
+    if(f!=CompressionFlavor::Upward){
+      q.range=std::clamp(std::max(q.range,target*1.2),.1,maxRange);
+      if(f==CompressionFlavor::VariableMu)q.range=std::min(q.range,10.);
+      if(f==CompressionFlavor::VCA)q.range=std::min(q.range,std::array<double,4>{3.,6.,12.,20.}[m]);
+      if(f==CompressionFlavor::Tape)q.range=std::min(q.range,std::array<double,4>{3.,6.,10.,16.}[m]);
+      const double ref=q.peak-(styleRms(f)?std::clamp(q.character.crest,3.,18.):0.);
+      q.threshold=styleThreshold(ref,std::min(q.range-.01,target),q.ratio,q.knee,q.range,f);
+    }
+  }
+}
 }
