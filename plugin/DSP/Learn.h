@@ -330,6 +330,9 @@ inline double detailRecommendation(const GuessBand& b,Strength s){
   const double scale=s==Strength::Light?.55:s==Strength::Aggressive?1.25:s==Strength::Heavy?1.5:1.;
   return std::min(.65,a*scale);
 }
+inline double externalDetailRecommendation(const GuessBand& main,Strength s){
+  return .55*detailRecommendation(main,s);
+}
 inline double strengthFactor(Strength s){return s==Strength::Light?.50:s==Strength::Heavy?2.75:s==Strength::Aggressive?1.60:1.;}
 inline double strengthCeilingScale(Strength s){return s==Strength::Heavy?2.75/3.:s==Strength::Aggressive?1.60/1.75:1.;}
 inline void adjustStrength(Guess& g, Strength s){
@@ -587,7 +590,7 @@ inline void guideInternal(Guess& g,Instrument main,Strength strength){
     // disagrees. Calibrate against the same effective detector reference as
     // the original recommendation, including its wide fallback correction.
     const bool conflict=(q.character.kind==SignalKind::ShortHits&&sustainedInstrument(main))||(q.character.kind==SignalKind::Steady&&drumHit(main));
-    const double w=conflict?.24:.55;
+    const double w=conflict?.08:.22;
     const double ref=q.peak+q.detectorCorrection;
     const double oldTarget=-curve(ref,q.threshold,q.ratio,q.knee,q.range);
     const double target=oldTarget*blendHint(1.,p.target,w);
@@ -595,16 +598,36 @@ inline void guideInternal(Guess& g,Instrument main,Strength strength){
     if(q.wide&&q.character.kind==SignalKind::ShortHits)q.attack=std::min(q.attack,26.);
     double release=p.release;
     if(q.character.intervalMs>0.)release=std::min(release,std::max(45.,(q.character.intervalMs-q.attack)*.35));
-    q.release=std::clamp(blendHint(q.release,release,w),45.,350.);
+    q.release=std::clamp(blendHint(q.release,release,w),5.,1000.);
     q.ratio=std::clamp(blendHint(q.ratio,1.+(p.ratio-1.)*strengthRatio(strength),w),1.1,20.);
     q.knee=std::clamp(blendHint(q.knee,p.knee,w),0.,24.);
     const double mixPrior=std::clamp(p.mix+(int(strength)-1)*.05,.55,1.);
     q.mix=std::clamp(blendHint(q.mix,mixPrior,w),.55,1.);
-    q.range=std::clamp(q.range*blendHint(1.,p.target,w),0.,maxRange);
+    // Keep the measured/intensity-selected range; the prior is not a new limit.
     q.threshold=internalThreshold(ref,std::min(target,q.range),q.ratio,q.knee,q.range);
     q.glue=std::min({2.,q.range*.5,q.glue*blendHint(1.,p.glue,w)});
     q.autoMakeup=std::clamp(blendHint(q.autoMakeup,p.recovery,w),0.,.80);
     q.warmth=std::clamp(q.warmth*blendHint(1.,p.warmth,w),0.,.70);
+  }
+}
+// Production-only internal strength refinement, after acoustic profiling and
+// optional instrument hints. External overlap policy and measured roles stay
+// intact. Increase the wet target, rather than forcing a threshold preset.
+inline void strengthenInternal(Guess& g,Strength strength){
+  if(g.status!=GuessStatus::Ready)return;
+  const int m=std::clamp(int(strength),0,3);
+  constexpr double scale[]={1.12,1.20,1.60,2.0},extra[]={.10,.20,.65,1.20};
+  constexpr double ratioScale[]={1.04,1.08,1.18,1.32},wetExtra[]={.02,.025,.04,.05};
+  constexpr double recoveryScale[]={1.,.95,.85,.65};
+  for(auto& q:g.bands){if(!q.selected||q.source>=ExternalBand||q.ratio<=1.||q.range<=0.)continue;
+    const double ref=q.peak+q.detectorCorrection;
+    const double original=-curve(ref,q.threshold,q.ratio,q.knee,q.range);
+    if(original<=0.)continue;
+    q.range=std::min(24.,q.range*scale[m]+extra[m]);
+    q.ratio=std::min(20.,1.+(q.ratio-1.)*ratioScale[m]);
+    q.threshold=internalThreshold(ref,std::min(q.range-.01,original*scale[m]+extra[m]),q.ratio,q.knee,q.range);
+    q.mix=std::min(1.,q.mix+wetExtra[m]);
+    q.autoMakeup*=recoveryScale[m];
   }
 }
 inline double roleFrequencyWeight(Instrument role,double hz){
@@ -641,17 +664,17 @@ inline void guideExternal(Guess& g,Instrument main,Instrument side,Strength stre
   const auto& m=instrumentPolicy(main);const auto& s=instrumentPolicy(side);
   for(int b=0;b<count;++b){auto& q=g.bands[b];if(!q.selected||q.source<ExternalBand)continue;
     const double target=-curve(q.peak,q.threshold,q.ratio,q.knee,q.range);
-    const double depth=std::clamp(pair.depth*weights[b]*(main==Instrument::Auto?1.:blendHint(1.,m.target,.4)),.65,1.25);
+    const double depth=blendHint(1.,std::clamp(pair.depth*weights[b]*(main==Instrument::Auto?1.:blendHint(1.,m.target,.4)),.65,1.25),.25);
     // Sidechain trigger sets timing, measured event durations still constrain
     // the result. Main instrument only mildly biases transient preservation.
-    if(side!=Instrument::Auto){const double w=(g.transient==drumHit(side))?.50:.27;
+    if(side!=Instrument::Auto){const double w=(g.transient==drumHit(side))?.22:.08;
       q.attack=blendHint(q.attack,s.triggerAttack*strengthTiming(strength)*pair.attack,w);
       q.release=blendHint(q.release,s.triggerRelease*pair.release,w);
-    }else if(main!=Instrument::Auto)q.attack=blendHint(q.attack,std::min(12.,m.attack*.35),.22);
-    q.attack=std::clamp(q.attack,.5,35.);q.release=std::clamp(q.release,45.,350.);
-    if(main!=Instrument::Auto)q.knee=std::clamp(blendHint(q.knee,m.knee,.22),0.,24.);
+    }else if(main!=Instrument::Auto)q.attack=blendHint(q.attack,std::min(12.,m.attack*.35),.12);
+    q.attack=std::clamp(q.attack,.1,200.);q.release=std::clamp(q.release,5.,1000.);
+    if(main!=Instrument::Auto)q.knee=std::clamp(blendHint(q.knee,m.knee,.12),0.,24.);
     q.ratio=std::clamp(1.+(q.ratio-1.)*std::sqrt(depth),1.1,20.);
-    q.range=std::clamp(q.range*depth,0.,maxRange*strengthCeilingScale(strength));
+    // Preserve the measured/intensity-selected range.
     q.threshold=internalThreshold(q.peak,std::min(q.range,target*depth),q.ratio,q.knee,q.range);
   }
 }
@@ -660,17 +683,14 @@ inline void guideFocusPlan(FocusPlan& plan,Instrument main,Instrument side){
   const auto pair=instrumentPair(main,side);
   // Focus supplements spectral compression. Do not automatically use a
   // fixed notch or full-source manual depth; retain measured local conflicts.
-  for(auto& f:plan)if(f.hz>0.)f.depth=std::clamp(f.depth*pair.focusShare*pair.depth,0.,maxFocusDepth);
+  for(auto& f:plan)if(f.hz>0.)f.depth=std::clamp(f.depth*blendHint(1.,pair.focusShare*pair.depth,.20),0.,maxFocusDepth);
 }
 inline void coordinateGuidedExternal(Guess& core,Guess& extras,Instrument main,Instrument side,Strength strength,int count){
   if(main==Instrument::Auto&&side==Instrument::Auto)return;
   guideInternal(extras,main,strength);
-  for(int b=0;b<count;++b){auto& q=core.bands[b];auto& e=extras.bands[b];if(q.selected&&q.focus.hz>0.){
-      // Share a budget: calibrated focus is a supplement rather than
-      // a second full-depth cut across the same region.
-      q.range=std::max(0.,q.range-.30*q.focus.depth);
-    }
-    if(e.selected&&q.selected){e.autoMakeup=std::min(e.autoMakeup,.30);e.glue=std::min(e.glue,.85);}
+  for(int b=0;b<count;++b){auto& q=core.bands[b];auto& e=extras.bands[b];if(e.selected&&q.selected){e.autoMakeup=std::min(e.autoMakeup,.30);}
+    // The common coordinateExternalBudget below owns depth allocation.
+    // Selecting an instrument must not invoke a second independent range cut.
   }
 }
 // R057: share a single learned attenuation budget per external band.
@@ -708,9 +728,10 @@ inline void recommendExternalMix(Guess& core,const Guess& extras,Instrument main
     const double relative=strongest>0.?std::clamp(q.overlap/strongest,0.,1.):1.;
     double desired=base[mode]+(core.transient?.08:0.)*relative;
     if(e.selected){if(e.character.kind==SignalKind::ShortHits)desired-=.05;else if(e.character.kind==SignalKind::SustainedLow)desired+=.04;}
-    if(main!=Instrument::Auto)desired=blendHint(desired,std::clamp(instrumentPolicy(main).mix+.05*(mode-1),.55,1.),.35);
-    // Explicit priority pair: do not leak dry bass into the kick's space.
-    if(main==Instrument::Bass&&side==Instrument::Kick){q.mix=1.;continue;}
+    if(main!=Instrument::Auto)desired=blendHint(desired,std::clamp(instrumentPolicy(main).mix+.05*(mode-1),.55,1.),.15);
+    // A kick/bass hint biases the wet blend, but actual depth and intensity
+    // still decide it; never force an unconditional fully wet preset.
+    if(main==Instrument::Bass&&side==Instrument::Kick)desired+=.08;
     const double focus=q.focus.hz>0.?std::max(0.,q.focus.depth):0.;
     const double depth=std::clamp(std::max(0.,q.range)+focus,0.,maxFocusDepth+maxRange);
     // Keep the specified fraction of the planned cut in dB at steady state.

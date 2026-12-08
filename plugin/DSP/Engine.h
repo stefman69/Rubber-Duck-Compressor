@@ -304,7 +304,9 @@ struct DetailState {
     const double p=.5*(l*l+r*r), instantaneous=std::max(std::abs(l),std::abs(r));
     power=p+rmsPole*(power-p);peak=std::max(instantaneous,peak*peakRelease);
     if(power>1e-8){if(reference==0.)reference=power;const double c=power>reference?refRise:refFall;reference=power+c*(reference-power);}
-    const double threshold=std::clamp(10.*std::log10(std::max(reference,1e-24))-6.,-55.,-18.);
+    // At higher amounts reach into ordinary quiet/medium passages, not just
+    // extreme drops from the recent loudest passage. Keep the loud ceiling.
+    const double threshold=std::clamp(10.*std::log10(std::max(reference,1e-24))-6.+18.*std::clamp(amount,0.,1.),-55.,-18.);
     const double level=10.*std::log10(std::max(power,1e-24));
     const double protect=std::clamp((threshold+6.-db(peak))/6.,0.,1.);
     const double target=permitted?requested(level,threshold,amount)*protect*std::clamp(1.+attenuation/3.,0.,1.):0.;
@@ -360,7 +362,7 @@ struct DetectorEQ {
 };
 class EngineCore {
   double linkedDrive=0.,linkedMix=0.,linkedAttack=0.,linkedRelease=0.;
-  double sr=48000,smooth=0,rmsPole=0,glueAveragePole=0,output=0,masterMix=1,detailTrigger=0.,detailTriggerDecay=0.; int countdown=0;
+  double sr=48000,smooth=0,rmsPole=0,glueAveragePole=0,output=0,masterMix=1; int countdown=0;
   Settings p{}; std::array<double,3> current{}; std::array<LR,3> filters{};
   std::array<Tree,2> main{},side{}; std::array<BandState,4> state{}; std::array<DetectorEQ,4> detectorEQ{};
   std::array<FocusState,4> focus{}; std::array<AutoMakeupState,4> makeupMatch{}; std::array<WarmthProcessor,4> warmth{}; std::array<DetailState,4> detail{}; SpectralBank spectral; InternalPeakBank internalPeaks;
@@ -369,7 +371,7 @@ class EngineCore {
   Quad effective{}, detector{};
   void updateFilters(){for(int i=0;i<3;++i)filters[i].set(current[i],sr);}
 public:
-  void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); linkedDrive=linkedMix=0.;linkedAttack=pole(20.,sr);linkedRelease=pole(100.,sr);rmsPole=pole(10,sr); glueAveragePole=pole(400,sr);detailTrigger=0.;detailTriggerDecay=pole(100.,sr); main={};side={};state={};detectorEQ={};focus={};makeupMatch={};for(auto& m:makeupMatch)m.prepare(sr);warmth={};for(auto& w:warmth)w.prepare(sr);detail={};for(auto& d:detail)d.prepare(sr);spectral.reset(sr);internalPeaks.reset(sr); initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
+  void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); linkedDrive=linkedMix=0.;linkedAttack=pole(20.,sr);linkedRelease=pole(100.,sr);rmsPole=pole(10,sr); glueAveragePole=pole(400,sr); main={};side={};state={};detectorEQ={};focus={};makeupMatch={};for(auto& m:makeupMatch)m.prepare(sr);warmth={};for(auto& w:warmth)w.prepare(sr);detail={};for(auto& d:detail)d.prepare(sr);spectral.reset(sr);internalPeaks.reset(sr); initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
   void clearInternalMode(int band){auto& s=state[band];s.reduction=s.history=s.extraGlue=s.gluePower=s.glueAverage=s.localPeakGlue=s.appliedGlue=0.;s.peakGlueActive=false;detectorEQ[band]={};internalPeaks.clearBandReduction(band);makeupMatch[band].clearMeasurement();makeupMatch[band].resetGain();}
   // New detector source must not inherit attenuation from a different signal.
   void clearSpectralMode(int band){clearInternalMode(band);spectral.clearBandReduction(band);}
@@ -386,8 +388,7 @@ public:
   }
   std::array<double,2> tick(double l,double r,double sl,double srIn,bool sc,AnalysisSample* analysis=nullptr){
     if(!initialized)set(p);
-    if(sc!=sideWasConnected){detailTrigger=0.;side={};spectral.clearSide();for(int i=0;i<4;++i){if(p.band[i].source>=ExternalBand){state[i].rmsPower=0.;state[i].history=0.;detectorEQ[i]={};detectorEQ[i].configure(p.detectorHP,p.detectorLP,sr);}if(p.band[i].source>=ExternalBand){focus[i].side={};focus[i].rms=focus[i].manualPower=0;}}sideWasConnected=sc;}
-    detailTrigger=std::max(sc?std::max(std::abs(sl),std::abs(srIn)):0.,detailTrigger*detailTriggerDecay);
+    if(sc!=sideWasConnected){side={};spectral.clearSide();for(int i=0;i<4;++i){if(p.band[i].source>=ExternalBand){state[i].rmsPower=0.;state[i].history=0.;detectorEQ[i]={};detectorEQ[i].configure(p.detectorHP,p.detectorLP,sr);}if(p.band[i].source>=ExternalBand){focus[i].side={};focus[i].rms=focus[i].manualPower=0;}}sideWasConnected=sc;}
     bool moving=false;
     for(int i=0;i<3;++i){if(current[i]!=p.cross[i]){moving=true; current[i]=p.cross[i]+smooth*(current[i]-p.cross[i]); if(std::abs(current[i]-p.cross[i])<1e-5)current[i]=p.cross[i];}}
     if(moving){if(--countdown<=0 || current==p.cross){updateFilters();countdown=16;}}
@@ -565,8 +566,12 @@ public:
       const bool external=v.source>=ExternalBand;
       // Never lift a band during its intentional external ducking; manual focus
       // remains downstream. Use actual spectral/scalar reduction plus trigger.
-      const bool detailAllowed=!v.bypass&&(!external||(!sc||detailTrigger<amp(-65.)))&&!(v.focus&&(v.manualFocus||v.fixedFocus));
-      const double detailGain=detail[i].tick(a[i],b[i],v.detail,detailAllowed,effective[i]);
+      // Ordinary downward compression must not disable upward compression.
+      // In external mode protect actual band/focus attenuation, not mere
+      // presence of the auxiliary signal. Keep deliberate manual cuts intact.
+      const double intentional=external?std::min(effective[i],focus[i].effective):0.;
+      const bool detailAllowed=!v.bypass&&(!external||intentional>=-.05)&&!(v.focus&&(v.manualFocus||v.fixedFocus));
+      const double detailGain=detail[i].tick(a[i],b[i],v.detail,detailAllowed,external?intentional:0.);
       if(detailGain!=1.){const double delta=(detailGain-1.)*m.gain*s.blend*s.solo;for(int ch=0;ch<2;++ch)wetOut[ch]+=spectralWet[i][ch]*delta;}
       auto& w=warmth[i];const double target=std::clamp(v.warmth,0.,1.);
       if(target>0.||w.amount>0.){
