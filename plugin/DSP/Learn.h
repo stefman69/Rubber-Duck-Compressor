@@ -324,14 +324,23 @@ inline void calibrateFocus(Guess& g,const LearnData& d,const FocusPlan& plan,int
   for(int b=0;b<count;++b){auto& q=g.bands[b];q.focus={};if(!q.selected||plan[b].hz<=0)continue;std::array<double,LearnWindows> peaks{};int n=0;double top=0;for(auto& w:d.windows)top=std::max(top,w.focusPeak[b]);const double gate=std::max(amp(-65),top*.1);for(auto& w:d.windows)if(w.focusPeak[b]>=gate&&w.mainPeak>=amp(-75))peaks[n++]=db(w.focusPeak[b]);if(n<10)continue;const double level=quantile(peaks,n,plan[b].moving?.35:.70);const double threshold=std::clamp(std::round((level-plan[b].depth/(1.-1./q.ratio))*10)/10.,minThreshold,0.);if(level<=threshold)continue;q.focus=plan[b];if(independent){q.focus.threshold=threshold;}else q.threshold=std::min(q.threshold,threshold);}
 }
 enum class Strength { Light=0, Moderate=1, Aggressive=2, Heavy=3 };
-inline double detailRecommendation(const GuessBand& b,Strength s){
+inline double legacyDetailRecommendation(const GuessBand& b,Strength s){
   if(!b.selected||b.source>=ExternalBand)return 0.;
   double a=0.;switch(b.character.kind){case SignalKind::MidrangePhrases:a=.48;break;case SignalKind::MixedBed:a=.28;break;case SignalKind::ShortHits:a=.20;break;case SignalKind::SustainedLow:a=.22;break;default:return 0.;}
   const double scale=s==Strength::Light?.55:s==Strength::Aggressive?1.25:s==Strength::Heavy?1.5:1.;
   return std::min(.65,a*scale);
 }
+inline double detailRecommendation(const GuessBand& b,Strength s){
+  if(!b.selected||b.source>=ExternalBand)return 0.;
+  const int m=std::clamp(int(s),0,3);
+  const double original=legacyDetailRecommendation(b,s);
+  // Measured, occupied bands still benefit from Lift without a confident role.
+  constexpr double floor[]={.16,.27,.39,.52};
+  const double presence=b.character.kind==SignalKind::Steady?.8:1.;
+  return std::min(.65,std::max(original,floor[m]*presence));
+}
 inline double externalDetailRecommendation(const GuessBand& main,Strength s){
-  return .55*detailRecommendation(main,s);
+  return .55*legacyDetailRecommendation(main,s);
 }
 inline double strengthFactor(Strength s){return s==Strength::Light?.50:s==Strength::Heavy?2.75:s==Strength::Aggressive?1.60:1.;}
 inline double strengthCeilingScale(Strength s){return s==Strength::Heavy?2.75/3.:s==Strength::Aggressive?1.60/1.75:1.;}
@@ -616,18 +625,28 @@ inline void guideInternal(Guess& g,Instrument main,Strength strength){
 inline void strengthenInternal(Guess& g,Strength strength){
   if(g.status!=GuessStatus::Ready)return;
   const int m=std::clamp(int(strength),0,3);
-  constexpr double scale[]={1.12,1.20,1.60,2.0},extra[]={.10,.20,.65,1.20};
-  constexpr double ratioScale[]={1.04,1.08,1.18,1.32},wetExtra[]={.02,.025,.04,.05};
-  constexpr double recoveryScale[]={1.,.95,.85,.65};
+  constexpr double scale[]={1.28,1.65,2.25,3.1},extra[]={.18,.45,1.0,2.0};
+  constexpr double ratioScale[]={1.08,1.18,1.45,1.8},wetExtra[]={.03,.06,.10,.15};
+  constexpr double recoveryScale[]={.95,.80,.55,.32};
+  constexpr double targetFloor[]={.85,2.5,5.5,10.5},rangeCeiling[]={8.,16.,30.,48.};
+  constexpr double wetFloor[]={.78,.86,.94,.99},ratioFloor[]={1.4,2.,3.4,6.};
   for(auto& q:g.bands){if(!q.selected||q.source>=ExternalBand||q.ratio<=1.||q.range<=0.)continue;
-    const double ref=q.peak+q.detectorCorrection;
-    const double original=-curve(ref,q.threshold,q.ratio,q.knee,q.range);
+    const double oldRef=q.peak+q.detectorCorrection;
+    const double original=-curve(oldRef,q.threshold,q.ratio,q.knee,q.range);
     if(original<=0.)continue;
-    q.range=std::min(24.,q.range*scale[m]+extra[m]);
-    q.ratio=std::min(20.,1.+(q.ratio-1.)*ratioScale[m]);
-    q.threshold=internalThreshold(ref,std::min(q.range-.01,original*scale[m]+extra[m]),q.ratio,q.knee,q.range);
-    q.mix=std::min(1.,q.mix+wetExtra[m]);
+    // Strong modes control the occupied band, not only a single harmonic.
+    // Aggressive retains precise peak compression on short hits.
+    if(q.source==InternalBand&&(m==3||(m==2&&q.character.kind!=SignalKind::ShortHits))){
+      if(!q.wide){q.wide=true;q.detectorCorrection=0.;}
+    }
+    const double ref=q.peak+q.detectorCorrection;
+    const double desired=std::min(rangeCeiling[m]-.01,std::max(original*scale[m]+extra[m],targetFloor[m]+(m>=2?.20*std::min(15.,q.character.spread):0.)));
+    q.range=std::min(rangeCeiling[m],std::max(q.range*scale[m]+extra[m],desired*1.22));
+    q.ratio=std::min(20.,std::max(ratioFloor[m],1.+(q.ratio-1.)*ratioScale[m]));
+    q.threshold=internalThreshold(ref,std::min(q.range-.01,desired),q.ratio,q.knee,q.range);
+    q.mix=std::min(1.,std::max(wetFloor[m],q.mix+wetExtra[m]));
     q.autoMakeup*=recoveryScale[m];
+    q.glue=std::min(2.,q.glue*(1.+.10*m));
   }
 }
 inline double roleFrequencyWeight(Instrument role,double hz){

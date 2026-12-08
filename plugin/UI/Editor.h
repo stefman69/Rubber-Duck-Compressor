@@ -18,6 +18,31 @@ inline constexpr float plotL=39,plotT=136,plotR=1001,plotB=470;
 inline IText text(float size,const IColor& c=ink){return IText(size,c,"Roboto-Regular");}
 inline void label(IGraphics& g,const IRECT& r,const char* s,float size=13,const IColor& c=ink){g.DrawText(text(size,c),s,r);}
 inline void plaque(IGraphics& g,const IRECT& r,const char* s,float size=13,const IColor& c=ink){g.FillRoundRect(panel,r,3);label(g,r,s,size,c);}
+// Opaque vector tiles confined to porcelain lower control cards. No scaled
+// texture or repeating bitmap: stable square pitch in editor coordinates.
+inline constexpr float porcelainPitch=8.f;
+inline void porcelainTiles(IGraphics& g,const IRECT& r){
+  g.FillRect(IColor(255,225,222,211),r);
+  const int x0=int(std::floor(r.L/porcelainPitch)),x1=int(std::ceil(r.R/porcelainPitch));
+  const int y0=int(std::floor(r.T/porcelainPitch)),y1=int(std::ceil(r.B/porcelainPitch));
+  for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x){
+    const float l=std::max(r.L,x*porcelainPitch+.35f),t=std::max(r.T,y*porcelainPitch+.35f);
+    const float rr=std::min(r.R,(x+1)*porcelainPitch-.35f),bb=std::min(r.B,(y+1)*porcelainPitch-.35f);
+    if(rr<=l||bb<=t)continue;
+    const int shade=(x*17+y*31+(x+y)*7)%5;
+    g.FillRect(IColor(255,255-shade,252-shade,239-shade),IRECT(l,t,rr,bb));
+  }
+}
+class PorcelainKnob final:public IVKnobControl {
+public:
+  template<class S> PorcelainKnob(const IRECT& r,int id,const char* caption,const S& style):IVKnobControl(r,id,caption,style.WithColor(kBG,IColor(0,255,252,239))){}
+  void Draw(IGraphics& g)override{porcelainTiles(g,mRECT);IVKnobControl::Draw(g);}
+};
+class PorcelainToggle final:public IVToggleControl {
+public:
+  template<class S> PorcelainToggle(const IRECT& r,int id,const char* caption,const S& style):IVToggleControl(r,id,caption,style.WithColor(kBG,IColor(0,255,252,239))){}
+  void Draw(IGraphics& g)override{porcelainTiles(g,mRECT);IVToggleControl::Draw(g);}
+};
 inline void line(IGraphics& g,const IColor& c,float x,float y,float xx,float yy,float w=1){g.DrawLine(c,x,y,xx,yy,nullptr,w);}
 inline float reductionPosition(float db){db=std::clamp(db,0.f,120.f);return db<=24?.70f*db/24.f:.70f+.30f*(db-24)/96.f;}
 inline int countOf(MB4Dynamics& p){return std::clamp(int(p.GetParam(BandCount)->Value()),1,4);}
@@ -356,7 +381,7 @@ public:
   void OnMouseDown(float x,float,const IMouseMod& m) override {if(!m.L)return;const int current=std::clamp(int(p.GetParam(idx(band,Detector))->Value()),0,3);if(x>=mRECT.L&&x<mRECT.L+24)writeParam(p,idx(band,Detector),(current+3)%4);else if(x<=mRECT.R&&x>mRECT.R-24)writeParam(p,idx(band,Detector),(current+1)%4);}
   bool IsDirty() override{return true;}
   void Draw(IGraphics& g) override {const int source=std::clamp(int(p.GetParam(idx(band,Detector))->Value()),0,3);const bool ext=source>=2;const char* names[]={p.GetParam(wideIdx(band))->Value()!=0.?"Internal band":"Internal peaks","Internal full range","External band","External full range"};
-    g.FillRect(panel,mRECT);label(g,mRECT,names[source],13,ext?scColor:ink);label(g,IRECT(mRECT.L+2,mRECT.T,mRECT.L+23,mRECT.B),"<",15,ink);label(g,IRECT(mRECT.R-23,mRECT.T,mRECT.R-2,mRECT.B),">",15,ink);
+    porcelainTiles(g,mRECT);label(g,mRECT,names[source],13,ext?scColor:ink);label(g,IRECT(mRECT.L+2,mRECT.T,mRECT.L+23,mRECT.B),"<",15,ink);label(g,IRECT(mRECT.R-23,mRECT.T,mRECT.R-2,mRECT.B),">",15,ink);
   }
 };
 class SideStatus final:public IControl {
@@ -510,13 +535,13 @@ inline void layout(MB4Dynamics& p,IGraphics* g){
     const float w=1024.f/n;
     for(int b=0;b<n;++b){float x=8+b*w;auto c=colors[b];float right=x+w-8;attach(new Plaque(IRECT(x,498,right-91,520),names[n-1][b],17,bandInk[b]));attach(new SpectralToggle(IRECT(right-88,499,right-2,519),p,b));attach(new Meter(IRECT(x+12,521,right-12,548),*d,4+b,1,c,true));
       attach(new DetectorSelect(IRECT(x+4,550,right-4,574),p,*d,b));
-      for(int f=0;f<8;++f){float cell=(w-8)/4,xx=x+cell*(f%4),yy=576+67*(f/4);auto compact=style(c).WithLabelText(text(n==4?10:12).WithVAlign(EVAlign::Top)).WithValueText(text(n==4?11:13).WithVAlign(EVAlign::Bottom));attach(new IVKnobControl(IRECT(xx,yy,xx+cell-2,yy+65),idx(b,f),fields[f],compact));}
-      float cell=(w-8)/3;attach(new IVKnobControl(IRECT(x,711,x+cell-1,757),idx(b,Mode),"Peak/RMS",style(c)));
-      attach(new IVToggleControl(IRECT(x+cell,713,x+2*cell-1,755),idx(b,Bypass),"Bypass",style(c)));
-      attach(new IVToggleControl(IRECT(x+2*cell,713,right,755),idx(b,Solo),"Solo",style(c)));
+      for(int f=0;f<8;++f){float cell=(w-8)/4,xx=x+cell*(f%4),yy=576+67*(f/4);auto compact=style(c).WithLabelText(text(n==4?10:12).WithVAlign(EVAlign::Top)).WithValueText(text(n==4?11:13).WithVAlign(EVAlign::Bottom));attach(new PorcelainKnob(IRECT(xx,yy,xx+cell-2,yy+65),idx(b,f),fields[f],compact));}
+      float cell=(w-8)/3;attach(new PorcelainKnob(IRECT(x,711,x+cell-1,757),idx(b,Mode),"Peak/RMS",style(c)));
+      attach(new PorcelainToggle(IRECT(x+cell,713,x+2*cell-1,755),idx(b,Bypass),"Bypass",style(c)));
+      attach(new PorcelainToggle(IRECT(x+2*cell,713,right,755),idx(b,Solo),"Solo",style(c)));
       attach(new FocusToggle(IRECT(x+5,759,x+(right-x)*.5f-2,776),p,*d,b));attach(new Listen(IRECT(x+(right-x)*.5f+2,759,right-5,776),p,b));
       const int extraParams[]={autoMakeupIdx(b),glueIdx(b),warmthIdx(b),detailIdx(b)};const char* extraLabels[]={"Recovery","Glue","Saturation","Detail / Lift"};cell=(w-8)/4;
-      for(int k=0;k<4;++k){auto compact=style(c).WithLabelText(text(n==4?10:12).WithVAlign(EVAlign::Top)).WithValueText(text(n==4?11:13).WithVAlign(EVAlign::Bottom));attach(new IVKnobControl(IRECT(x+k*cell,778,x+(k+1)*cell-2,842),extraParams[k],extraLabels[k],compact));}
+      for(int k=0;k<4;++k){auto compact=style(c).WithLabelText(text(n==4?10:12).WithVAlign(EVAlign::Top)).WithValueText(text(n==4?11:13).WithVAlign(EVAlign::Bottom));attach(new PorcelainKnob(IRECT(x+k*cell,778,x+(k+1)*cell-2,842),extraParams[k],extraLabels[k],compact));}
     }
   }
   d->syncCount(p);

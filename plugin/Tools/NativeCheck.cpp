@@ -93,7 +93,7 @@ static void checkEffects(IComponent* component,IEditController* ctrl){
   set(53,1);set(3,0);set(5,1);set(12,1);set(54,0);
   const auto detailOff=render(64),detailOn=render(128);
   double quietOff=0.,quietOn=0.;for(size_t i=0;i<detailOff.size();++i){quietOff+=detailOff[i]*detailOff[i];quietOn+=detailOn[i]*detailOn[i];}
-  require(quietOff>1.e-4,"native detail reference missing");const double detailDb=10.*std::log10(quietOn/quietOff);std::cout<<"NATIVE DETAIL quiet gain "<<detailDb<<" dB"<<std::endl;require(detailDb>3.&&detailDb<12.01,"native detail failed to lift quiet audio within its gain bound");
+  require(quietOff>1.e-4,"native detail reference missing");const double detailDb=10.*std::log10(quietOn/quietOff);std::cout<<"NATIVE DETAIL quiet gain "<<detailDb<<" dB"<<std::endl;require(detailDb>3.&&detailDb<24.01,"native detail failed to lift quiet audio within its gain bound");
   // Both bands use independent wide glue; linking must change the quiet
   // high-band tone without changing its ordinary compressor parameters.
   set(53,2);set(12,1);set(24,1);set(5,1);set(17,1);

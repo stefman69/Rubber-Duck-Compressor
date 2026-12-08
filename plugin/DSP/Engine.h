@@ -294,10 +294,12 @@ struct DetailState {
   double rmsPole=0., refRise=0., refFall=0., peakRelease=0., rise=0., fall=0., maxRise=0., maxFall=0.;
   void prepare(double sr){rmsPole=pole(30.,sr);refRise=pole(400.,sr);refFall=pole(4000.,sr);peakRelease=pole(65.,sr);rise=pole(120.,sr);fall=pole(18.,sr);maxRise=60./sr;maxFall=360./sr;}
   static double requested(double level,double threshold,double amount){
-    // 2:1 upward slope at full strength; 12 dB maximum. Fade out near noise floor.
+    // Preserve the lower 65% response; expand only the manual upper range.
     const double x=std::max(0.,threshold-level),knee=x<6.?x*x/12.:x-3.;
     const double noise=std::clamp((level+78.)/18.,0.,1.);
-    return std::min(12.,.5*knee)*std::clamp(amount,0.,1.)*noise*noise*(3.-2.*noise);
+    const double a=std::clamp(amount,0.,1.), upper=std::clamp((a-.65)/.35,0.,1.);
+    const double expansion=1.+upper*upper*(3.-2.*upper);
+    return std::min(24.,std::min(12.,.5*knee)*a*expansion)*noise*noise*(3.-2.*noise);
   }
   double tick(double l,double r,double amount,bool permitted,double attenuation){
     if(amount<=0.&&gainDb==0.){power=reference=peak=0.;return 1.;}

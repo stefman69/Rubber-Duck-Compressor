@@ -18,7 +18,7 @@ static Result render(double rate, double amount, int mode){
 int main(){try{
  for(double rate:{44100.,48000.,96000.,192000.}){
   auto off=render(rate,0,0),half=render(rate,.5,0),full=render(rate,1,0),down=render(rate,1,1),idle=render(rate,1,2),active=render(rate,1,3);
-  check(std::abs(off.gain)<1e-10&&half.gain>=0.&&full.gain>3.&&full.gain<=12.001&&full.gain>half.gain+2.,"Detail knob useful even on sustained quiet material");
+  check(std::abs(off.gain)<1e-10&&half.gain>=0.&&full.gain>3.&&full.gain<=24.001&&full.gain>half.gain+2.,"Detail knob useful even on sustained quiet material");
   check(down.gr<-3.&&down.gain>3.,"ordinary compression does not disable Detail");
   check(idle.gain>3.&&std::abs(active.gain)<.01&&active.gr<-3.,"active but non-ducking auxiliary does not suppress Detail; actual attenuation protected");
   std::cout<<rate<<" Hz steady quiet: "<<half.gain<<" / "<<full.gain<<" dB; downward + detail: "<<down.gain<<" dB (GR "<<down.gr<<"); non-ducking aux: "<<idle.gain<<" dB; ducking aux: "<<active.gain<<" dB\n";

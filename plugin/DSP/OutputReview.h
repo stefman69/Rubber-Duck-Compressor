@@ -44,13 +44,13 @@ class OutputReview {
     const auto& r=metrics[0];if(!m.finite||!m.n)return 1e9;
     const double change=m.rmsDb()-r.rmsDb();
     // Intensity-aware guardrails, not a target loudness or an aesthetic score.
-    const double maxLoss=external?std::array<double,4>{5,9,15,24}[int(strength)]:std::array<double,4>{3,5,9,14}[int(strength)];
+    const double maxLoss=external?std::array<double,4>{5,9,15,24}[int(strength)]:std::array<double,4>{3,5,12,20}[int(strength)];
     const double maxBoost=std::array<double,4>{3,5,7,9}[int(strength)];
     double s=std::max(0.,-change-maxLoss)+std::max(0.,change-maxBoost);
     s+=std::max(0.,m.guardReduction-1.);
     s+=2.*std::max(0.,m.peakDb()-std::max(-.3,r.peakDb())-.2);
     // Only compare dynamic contrast when both groups actually contain signal.
-    if(!external&&r.quietN&&r.loudN&&r.contrast()>6.)s+=std::max(0.,r.contrast()-m.contrast()-std::array<double,4>{3,5,8,12}[int(strength)]);
+    if(!external&&r.quietN&&r.loudN&&r.contrast()>6.)s+=std::max(0.,r.contrast()-m.contrast()-std::array<double,4>{3,5,11,18}[int(strength)]);
     return s;
   }
 public:
