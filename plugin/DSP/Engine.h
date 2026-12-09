@@ -613,7 +613,11 @@ struct DetailState {
     // At high manual amounts provide a useful quiet-track floor as well.
     const double threshold=std::clamp(std::max(refDb-5.+8.*a,-45.+33.*a),-65.,-6.);
     const double level=10.*std::log10(std::max(power,1e-24));
-    const double ceiling=std::max(0.,std::min(-1.,threshold+3.)-db(peak));
+    // The high manual floor raises quiet tracks, but must not raise the
+    // loud body of the current programme. Bound the output peak by the
+    // long-term RMS reference plus modest headroom, with a quiet-track floor.
+    const double liftCeiling=std::min({-1.,threshold+3.,std::max(-18.,refDb+1.)});
+    const double ceiling=std::max(0.,liftCeiling-db(peak));
     const double target=permitted?std::min(ceiling,requested(level,threshold,amount))*std::clamp(1.+attenuation/3.,0.,1.):0.;
     gainDb+=std::clamp((target-gainDb)*(1.-(target>gainDb?rise:fall)),-maxFall,maxRise);
     if(target==0.&&gainDb<1e-6)gainDb=0.;
