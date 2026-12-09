@@ -32,17 +32,19 @@ static void drainReview(mb4ui::Display& d,MB4Dynamics& p){for(int k=0;k<10000&&d
 
 // R090: exercise real analysis Engine, telemetry, learner, review, and UI writes
 // together. The host/graphics adapter remains mocked; no native VST3 claim.
-static void automationMatrix(int onlyStyle=-1){using namespace mb4ui;using namespace mb4;
+static void automationMatrix(int onlyStyle=-1,bool strings=false,double inputScale=1.){using namespace mb4ui;using namespace mb4;
  constexpr double sr=16000.;constexpr int block=512;
  auto q=std::make_unique<MB4Dynamics>();IGraphics ui;layout(*q,&ui);auto& d=*q->analysisDisplay;
  CompressionStyleSelect* style=nullptr;StrengthControl* intensity=nullptr;SettingsMenu* menu=nullptr;
  for(auto& c:ui.controls){if(auto* x=dynamic_cast<CompressionStyleSelect*>(c.get()))style=x;if(auto* x=dynamic_cast<StrengthControl*>(c.get()))intensity=x;if(auto* x=dynamic_cast<SettingsMenu*>(c.get()))menu=x;}
  check(style&&intensity&&menu,"matrix controls");q->telemetry.reset(sr);q->telemetry.observeRoute(0);d.pump(*q);
- q->autoApplyLearn=true;q->GetParam(Output)->value=13.4;q->GetParam(idx(0,Makeup))->value=2.;
+ q->autoApplyLearn=true;const double trim=strings?21.7:13.4;q->GetParam(Output)->value=trim;q->GetParam(idx(0,Makeup))->value=2.;if(strings)q->GetParam(MainInstrument)->value=int(Instrument::Strings);
  auto selectStyle=[&](int id){style->OnMouseDown(400,80,{});for(int i=0;i<int(ui.popup.items.size());++i)if(ui.popup.items[i]->tag==1400+id){ui.popup.chosen=i;style->OnPopupMenuSelection(&ui.popup,0);return;}throw std::runtime_error("style menu item missing");};
  auto selectCount=[&](int count){menu->OnMouseDown(0,0,{});for(auto& item:ui.popup.items)if(item->sub)for(int i=0;i<int(item->sub->items.size());++i)if(item->sub->items[i]->tag==200+count){item->sub->chosen=i;menu->OnPopupMenuSelection(item->sub.get(),0);return;}throw std::runtime_error("band menu item missing");};
  auto selectRank=[&](int k){intensity->OnMouseDown(12+(k+.5)*308/5,55,{});};
- auto sig=[sr](int n,bool side){const double t=n/sr;const double e=(n/3200)%5==0?1.:((n/3200)%5==1?.52:.22);const double swell=.82+.18*std::sin(2*pi*1.7*t);double y=0.;for(double hz:{65.,330.,1600.,5300.})y+=(side?.16:.15)*e*swell*std::sin(2*pi*hz*t);return y;};
+ auto sig=[sr,strings,inputScale](int n,bool side){const double t=n/sr;
+ if(strings){const double phase=2*pi*420*t-.7*std::cos(2*pi*5*t);const double env=.42+.58*(.5+.5*std::sin(2*pi*.83*t));double y=0.;for(int h=1;h<=12;++h)y+=.44/h*std::sin(h*phase);return inputScale*env*(y+.012*std::sin(2*pi*85*t));}
+const double e=(n/3200)%5==0?1.:((n/3200)%5==1?.52:.22);const double swell=.82+.18*std::sin(2*pi*1.7*t);double y=0.;for(double hz:{65.,330.,1600.,5300.})y+=(side?.16:.15)*e*swell*std::sin(2*pi*hz*t);return y;};
  auto play=[&](bool external){auto engine=std::make_unique<Engine>();auto probe=std::make_unique<InternalDetectorProbe>();unsigned active=0;int n=0;for(int k=0;k<800;++k){auto req=q->learner.requested();Settings s;s.count=countOf(*q);s.cross=req.overrideCross?req.cross:crossOf(*q);for(int b=0;b<s.count;++b)if(req.focus[b].hz>0){s.band[b].focus=true;s.band[b].source=req.internal?InternalBand:ExternalBand;s.band[b].focusHz=req.focus[b].hz;s.band[b].focusQ=req.focus[b].q;}
   if(req.token!=active){q->learner.resetAudio();engine->reset(sr);probe->reset(sr);active=req.token;}const bool capture=q->learner.beginBlock(sr,s.cross,req.internal||external,req.token);if(capture)engine->set(s);
   for(int j=0;j<block;++j,++n){double x=sig(n,false),sc=external?sig(n,true):0.;if(capture&&q->learner.capturing()){AnalysisSample a;engine->tick(x,x,req.internal?x:sc,req.internal?x:sc,req.internal||external,&a);if(req.internal){a.narrowMeasured=true;a.narrowPeak=probe->tick(x,x,s.cross,s.count);a.narrowLower=probe->lowerPeaks();}q->learner.push(a);}q->telemetry.push(x,x,x,x,{},sc,sc,external?3:0);}
@@ -51,15 +53,15 @@ static void automationMatrix(int onlyStyle=-1){using namespace mb4ui;using names
  auto snapshot=[&](int b){return std::array<double,7>{q->GetParam(idx(b,Threshold))->Value(),q->GetParam(idx(b,Ratio))->Value(),q->GetParam(idx(b,Attack))->Value(),q->GetParam(idx(b,Release))->Value(),q->GetParam(idx(b,Range))->Value(),q->GetParam(detailIdx(b))->Value(),q->GetParam(idx(b,Mix))->Value()};};
  int passed=0; // Deliberately force a different initial style for Adaptive.
  q->GetParam(CompressionStyle)->value=onlyStyle==1?0:1;
- for(int id:compressionStyleMenuOrder){if(onlyStyle>=0&&id!=onlyStyle)continue;selectStyle(id);std::array<double,7> previous{};double previousLoss=0.;for(int k=0;k<strengthCount;++k){selectRank(k);const bool ok=play(false);if(!ok)std::cerr<<"matrix rejection "<<id<<" rank "<<k<<" count "<<countOf(*q)<<" status "<<d.learnStatus<<'\n';check(ok&&d.outputSafe&&d.internal,"internal style/intensity auto apply");check(q->GetParam(AppliedDynamics)->Value()==styleResponse(compressionFlavor(id)),"correct internal response written");if(prefersInternalPeaks(compressionFlavor(id)))check(q->GetParam(wideIdx(0))->Value()==0.,"peak style actually writes peak route");auto result=snapshot(0);if(k)check(result!=previous,"each intensity changes first-band control values");previous=result;
-  if(id==int(CompressionFlavor::FET)){
-    Settings applied;applied.count=countOf(*q);applied.cross=crossOf(*q);applied.dynamicsResponse=int(q->GetParam(AppliedDynamics)->Value());applied.saturationCharacter=int(q->GetParam(SaturationStyle)->Value());applied.glueLink=q->GetParam(GlueLink)->Value()/100.;
-    for(int b=0;b<applied.count;++b){auto& v=applied.band[b];v=bandOf(*q,b);v.attack=q->GetParam(idx(b,Attack))->Value();v.release=q->GetParam(idx(b,Release))->Value();v.rms=q->GetParam(idx(b,Mode))->Value()!=0.;}
-    auto rendered=std::make_unique<Engine>();rendered->reset(sr);rendered->set(applied);double pin=0.,pout=0.;for(int n=0;n<int(sr*3);++n){const double x=sig(n,false),y=rendered->tick(x,x,0.,0.,false)[0];if(n>=sr){pin+=x*x;pout+=y*y;}}
-    const double loss=10.*std::log10(pin/std::max(pout,1e-24));std::cout<<"FET applied rank "<<k<<" loss "<<loss<<" dB"<<std::endl;
-    if(k)check(loss>previousLoss+.5,"applied FET strength changes rendered audio, not just knobs");if(k==4)check(loss>10.,"heavy FET actually reduces audio");previousLoss=loss;
+ for(int id:compressionStyleMenuOrder){if(onlyStyle>=0&&id!=onlyStyle)continue;selectStyle(id);std::array<double,7> previous{};double previousLoss=0.;for(int k=0;k<strengthCount;++k){selectRank(k);const bool ok=play(false);if(!ok)std::cerr<<"matrix rejection "<<id<<" rank "<<k<<" count "<<countOf(*q)<<" status "<<d.learnStatus<<'\n';check(ok&&d.outputSafe&&d.internal,"internal style/intensity auto apply");check(q->GetParam(AppliedDynamics)->Value()==styleResponse(compressionFlavor(id)),"correct internal response written");if(prefersInternalPeaks(compressionFlavor(id)))check(q->GetParam(wideIdx(0))->Value()==0.,"peak style actually writes peak route");auto result=snapshot(0);if(k&&!strings)check(result!=previous,"each intensity changes first-band control values");previous=result;
+  if(id==int(CompressionFlavor::FET)||strings){
+    Settings applied;applied.count=countOf(*q);applied.cross=crossOf(*q);applied.dynamicsResponse=int(q->GetParam(AppliedDynamics)->Value());applied.saturationCharacter=int(q->GetParam(SaturationStyle)->Value());applied.glueLink=q->GetParam(GlueLink)->Value()/100.;applied.output=trim;applied.peakProtection=int(q->GetParam(PeakProtection)->Value());applied.peakAlgorithm=int(q->GetParam(PeakAlgorithm)->Value());applied.detectorHP=q->GetParam(DetectorHP)->Value();
+    for(int b=0;b<applied.count;++b){auto& v=applied.band[b];v=bandOf(*q,b);v.attack=q->GetParam(idx(b,Attack))->Value();v.release=q->GetParam(idx(b,Release))->Value();v.rms=q->GetParam(idx(b,Mode))->Value()!=0.;if(strings)v.makeup=q->GetParam(idx(b,Makeup))->Value();}
+    auto rendered=std::make_unique<Engine>();rendered->reset(sr);rendered->set(applied);double pin=0.,pout=0.;for(int n=0;n<int(sr*3);++n){const double x=sig(n,false);rendered->tick(x,x,0.,0.,false);const double y=rendered->compressionSignal()[0];if(n>=sr){pin+=x*x;pout+=y*y;}}
+    const double loss=10.*std::log10(pin/std::max(pout,1e-24));std::cout<<"Applied style "<<id<<" rank "<<k<<" loss "<<loss<<" dB, review "<<d.reviewedRms<<" dB"<<std::endl;
+    if(k)check(loss>previousLoss+.5,"applied strength changes rendered audio, not just knobs");if(k==4)check(loss>10.,"heavy actually reduces audio");previousLoss=loss;
   }
-  check(q->GetParam(Output)->Value()==13.4&&q->GetParam(idx(0,Makeup))->Value()==2.,"manual trim stays unchanged");++passed;std::cout<<"matrix pass style "<<id<<" rank "<<k<<" count "<<countOf(*q)<<std::endl;}}
+  check(q->GetParam(Output)->Value()==trim&&q->GetParam(idx(0,Makeup))->Value()==2.,"manual trim stays unchanged");++passed;std::cout<<"matrix pass style "<<id<<" rank "<<k<<" count "<<countOf(*q)<<std::endl;}}
  if(onlyStyle>=0){std::cout<<"PASS R091 selected style matrix "<<passed<<" cases\n";return;}
  selectStyle(int(CompressionFlavor::VCA));selectRank(2);for(int count=1;count<=4;++count){selectCount(count);if(!d.token&&!d.appliedGuess)d.requestRelearn(*q,"test layout");check(play(false),"layout learns automatically");check(countOf(*q)==count,"layout preserved");for(int b=0;b<count;++b){check(d.guess.bands[b].selected,"fixture energizes each band");check(q->GetParam(idx(b,Ratio))->Value()>1.,"active band receives compression");}++passed;}
  // Actual transport transition and aux arrival during queued relearn.
@@ -68,7 +70,7 @@ static void automationMatrix(int onlyStyle=-1){using namespace mb4ui;using names
  check(q->begin==q->end&&q->end==q->sent,"balanced host writes");std::cout<<"PASS R090 real analysis, telemetry and editor matrix "<<passed<<" cases\n";
 }
 
-int main(int argc,char** argv){try{if(argc>1&&std::string(argv[1])=="--automation-fet"){automationMatrix(int(mb4::CompressionFlavor::FET));return 0;}if(argc>1&&std::string(argv[1])=="--automation-matrix"){automationMatrix();return 0;}using namespace mb4ui;{
+int main(int argc,char** argv){try{if(argc>2&&std::string(argv[1])=="--strength-strings"){automationMatrix(std::stoi(argv[2]),true,argc>3?std::stod(argv[3]):1.);return 0;}if(argc>1&&std::string(argv[1])=="--automation-fet"){automationMatrix(int(mb4::CompressionFlavor::FET));return 0;}if(argc>1&&std::string(argv[1])=="--automation-matrix"){automationMatrix();return 0;}using namespace mb4ui;{
   for(float x:{8.f,264.f,520.f,776.f,8.f+1024.f/3.f}){
     const IRECT rect(x,498,x+157,520);IGraphics test;porcelainTiles(test,rect,true);
     check(test.roundRects.size()==1&&test.filledPaths.size()==4,"one polygon per corner, no half-pixel strips");

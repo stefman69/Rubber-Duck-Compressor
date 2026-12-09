@@ -927,7 +927,10 @@ public:
       // presence of the auxiliary signal. Keep deliberate manual cuts intact.
       const double intentional=external?std::min(effective[i],focus[i].effective):0.;
       const bool detailAllowed=!v.bypass&&(!external||intentional>=-.05)&&!(v.focus&&(v.manualFocus||v.fixedFocus));
-      const bool upward=p.dynamicsResponse==UpwardResponse&&!external&&!spectralActive(v);
+      // Combined learned upward/downward mode uses adaptive Lift independent
+      // of the downward threshold; a pure upward setting retains its explicit
+      // threshold law. No extra serialized parameter is needed.
+      const bool upward=p.dynamicsResponse==UpwardResponse&&!external&&!spectralActive(v)&&(v.ratio<=1.00001||v.range<=.00001);
       const double detailGain=upward?detail[i].tickUpward(a[i],b[i],v.detail,detailAllowed,v.threshold):
         detail[i].tick(a[i],b[i],v.detail,detailAllowed,external?intentional:0.);
       if(detailGain!=1.){const double delta=(detailGain-1.)*m.gain*s.blend*s.solo;for(int ch=0;ch<2;++ch)wetOut[ch]+=spectralWet[i][ch]*delta;}

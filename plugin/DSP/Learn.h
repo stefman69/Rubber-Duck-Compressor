@@ -1092,31 +1092,26 @@ inline void calibrateNamedModel(Guess& g,const LearnData& d,Strength intensity,C
     refineNamedInternalTiming(q,upward||styleRms(f)?dist:modelDistribution(d,b,true,true),f);
     const double motion=std::max(0.,dist.loud-dist.quiet);
     if(upward){
-      // Do not chase the bottom of a quiet, nearly constant signal. Lift
-      // the measured lower portion, with a margin below the loud body.
-      q.threshold=std::clamp(std::min(dist.loud-1.5,dist.quiet+.60*motion+.7*(rank-1)), -85.,0.);
+      // Combined downward control and upward lift. Keep pure upward available
+      // manually (ratio 1, range 0). Downward control uses the actual peak
+      // distribution, as the conventional detector is peak-based.
       q.learnedLiftScale=.25+.75*std::clamp(motion/12.,0.,1.);
-      continue;
     }
-    // Intensity is a real detector-domain GR objective, not a multiplier of
-    // an already tiny recommendation. At strong ranks explicitly compress
-    // the measured body as well as the loud windows. Preserve model timing.
-    const double oldRef=q.peak-(styleRms(f)?std::clamp(q.character.crest,3.,18.):0.);
-    if(limitingStyle(f)){
-      const double target=modelReduction(oldRef,q,f);
-      q.threshold=styleThreshold(dist.loud,std::min(target,std::max(0.,q.range-.01)),q.ratio,q.knee,q.range,f);
-      q.range=std::min(q.range,std::max(.5,1.5*target+.5));
-      continue;
-    }
+    const auto control=upward?modelDistribution(d,b,false,true):dist;
+    if(control.windows<10)continue;
     std::array<double,5> loud{{1.5,3.5,7.,12.,20.}},body{{0.,.6,2.5,6.,12.}};
     std::array<double,5> ratio{{1.8,2.5,4.,7.,12.}};
     switch(f){
       case CompressionFlavor::FET:ratio={{4.,4.,6.,10.,16.}};break;
-      case CompressionFlavor::VCA:loud={{1.,2.5,4.5,8.,13.}};body={{0.,.4,1.5,4.,8.}};ratio={{1.5,2.,3.,4.,6.}};break;
+      case CompressionFlavor::Limiting:case CompressionFlavor::TrueLimiting:
+        loud={{2.,5.,10.,18.,30.}};body={{0.,1.,4.,10.,22.}};ratio={{20.,20.,20.,20.,20.}};break;
+      case CompressionFlavor::Upward:
+        loud={{1.5,4.,8.,14.,23.}};body={{0.,.5,3.,8.,15.}};ratio={{1.8,2.5,4.,7.,12.}};break;
+      case CompressionFlavor::VCA:loud={{1.,4.,7.,12.,20.}};body={{0.,1.4,3.,7.,14.}};ratio={{1.5,2.5,3.5,5.,8.}};break;
       case CompressionFlavor::Optical:loud={{1.5,3.5,6.,10.,16.}};body={{0.,.6,2.,5.,9.}};ratio={{2.,2.5,3.5,5.,7.}};break;
       case CompressionFlavor::VariableMu:loud={{1.2,3.,5.5,9.,14.}};body={{0.,.5,1.8,4.,8.}};ratio={{2.,2.5,3.5,5.,7.}};break;
       case CompressionFlavor::Tape:loud={{1.,3.,5.5,10.,16.}};body={{0.,.5,2.,5.,9.}};ratio={{1.5,2.,3.,5.,7.}};break;
-      case CompressionFlavor::Parallel:loud={{2.,5.,9.,15.,24.}};body={{0.,1.,4.,9.,16.}};ratio={{4.,5.,8.,12.,18.}};q.mix=std::max(q.mix,std::array<double,5>{.26,.40,.55,.72,.86}[rank]);break;
+      case CompressionFlavor::Parallel:loud={{2.,7.5,12.,20.,30.}};body={{0.,2.8,6.,12.,22.}};ratio={{4.,5.,8.,12.,18.}};q.mix=std::max(q.mix,std::array<double,5>{.26,.56,.68,.82,.94}[rank]);break;
       default:break;
     }
     // Steady material is still intentionally compressed at high intensity;
@@ -1125,16 +1120,17 @@ inline void calibrateNamedModel(Guess& g,const LearnData& d,Strength intensity,C
     const double scale=rank<2?need:rank==2?.85+.15*need:1.;
     const double target=loud[rank]*scale;
     q.ratio=std::max(q.ratio,ratio[rank]);
-    q.range=std::min(maxRange,std::max(target*1.35+1.,body[rank]+std::max(0.,dist.loud-dist.body)+1.));
-    q.threshold=styleThreshold(dist.loud,target,q.ratio,q.knee,q.range,f);
+    if(limitingStyle(f))q.peak=control.loud;
+    q.range=std::min(maxRange,std::max(target*1.35+1.,body[rank]+std::max(0.,control.loud-control.body)+1.));
+    q.threshold=styleThreshold(control.loud,target,q.ratio,q.knee,q.range,f);
     if(rank>=2){
       // A sparse transient must not set Moderate to an extreme threshold.
-      const double bodyReference=rank==2?std::max(dist.body,dist.loud-8.):dist.body;
+      const double bodyReference=rank==2?std::max(control.body,control.loud-8.):control.body;
       q.threshold=std::min(q.threshold,styleThreshold(bodyReference,body[rank],q.ratio,q.knee,q.range,f));
-    }else if(dist.loud-dist.body>=4.){
+    }else if(control.loud-control.body>=4.){
       const double bodyLimit=std::max(.2,body[rank]);
-      if(modelReduction(dist.body,q,f)>bodyLimit)
-        q.threshold=std::max(q.threshold,styleThreshold(dist.body,bodyLimit,q.ratio,q.knee,q.range,f));
+      if(modelReduction(control.body,q,f)>bodyLimit)
+        q.threshold=std::max(q.threshold,styleThreshold(control.body,bodyLimit,q.ratio,q.knee,q.range,f));
     }
     // Do not automatically recover enough gain to erase the selected strong
     // compression. Manual makeup and recovery remain available.
