@@ -76,7 +76,7 @@ static void checkEffects(IComponent* component,IEditController* ctrl){
     ProcessData data{};data.processMode=kOffline;data.symbolicSampleSize=kSample32;data.numSamples=kEffectCheckBlockSize;data.numInputs=2;data.numOutputs=1;data.inputs=inputs;data.outputs=outputs;data.processContext=&context;
     std::vector<double> samples;samples.reserve(96000);
     for(int n=0;n<5*int(rate);n+=kEffectCheckBlockSize){data.numSamples=std::min(kEffectCheckBlockSize,5*int(rate)-n);context.projectTimeSamples=n;inputs[0].silenceFlags=inputs[1].silenceFlags=outputs[0].silenceFlags=0;
-      for(int j=0;j<data.numSamples;++j){const double t=(n+j)/rate,ph=std::fmod(t,.5),env=.30+.7*std::exp(-ph/.13);l[j]=Sample32(env*(.27*std::sin(2*pi*85*t)+.12*std::sin(2*pi*250*t)+.10*std::sin(2*pi*580*t)+.05*std::sin(2*pi*1500*t)+.025*std::sin(2*pi*3200*t)));if(mask&2048)l[j]=Sample32(.15*std::sin(2*pi*10560*t));if(mask&4096)l[j]=Sample32(.8*std::sqrt(2.)*std::sin(.5*pi*(n+j)+pi*.25));if(mask&(64|128))l[j]=Sample32((t<2.? .4:.012)*std::sin(2*pi*230*t));if(mask&(256|512))l[j]=Sample32(.45*std::sin(2*pi*90*t)+.008*std::sin(2*pi*2400*t));r[j]=-l[j];sl[j]=Sample32((mask&(16|32|64|128|256|512|2048|4096)?0.:1.)*(.2+.8*std::exp(-ph/.09))*.8*std::sin(2*pi*85*t));sr[j]=-sl[j];ol[j]=orr[j]=0;}
+      for(int j=0;j<data.numSamples;++j){const double t=(n+j)/rate,ph=std::fmod(t,.5),env=.30+.7*std::exp(-ph/.13);l[j]=Sample32(env*(.27*std::sin(2*pi*85*t)+.12*std::sin(2*pi*250*t)+.10*std::sin(2*pi*580*t)+.05*std::sin(2*pi*1500*t)+.025*std::sin(2*pi*3200*t)));if(mask&2048)l[j]=Sample32(.15*std::sin(2*pi*10560*t));if(mask&4096)l[j]=Sample32(.8*std::sqrt(2.)*std::sin(.5*pi*(n+j)+pi*.25));if(mask&(64|128))l[j]=Sample32((t<2.? .4:.012)*std::sin(2*pi*230*t));if(mask&(256|512|8192))l[j]=Sample32((ph<.10?.45:.002)*std::sin(2*pi*90*t)+.04*std::sin(2*pi*2400*t));r[j]=-l[j];sl[j]=Sample32((mask&(16|32|64|128|256|512|2048|4096)?0.:1.)*(.2+.8*std::exp(-ph/.09))*.8*std::sin(2*pi*85*t));sr[j]=-sl[j];ol[j]=orr[j]=0;}
       require(processor->process(data)==kResultOk,"native audio callback failed");
       for(int j=0;j<data.numSamples;++j){require(std::isfinite(ol[j])&&std::isfinite(orr[j]),"native nonfinite output");if(n+j>=3*int(rate))samples.push_back(ol[j]);}
     }
@@ -94,12 +94,22 @@ static void checkEffects(IComponent* component,IEditController* ctrl){
   const auto detailOff=render(64),detailOn=render(128);
   double quietOff=0.,quietOn=0.;for(size_t i=0;i<detailOff.size();++i){quietOff+=detailOff[i]*detailOff[i];quietOn+=detailOn[i]*detailOn[i];}
   require(quietOff>1.e-4,"native detail reference missing");const double detailDb=10.*std::log10(quietOn/quietOff);std::cout<<"NATIVE DETAIL quiet gain "<<detailDb<<" dB"<<std::endl;require(detailDb>3.&&detailDb<24.01,"native detail failed to lift quiet audio within its gain bound");
-  // Both bands use independent wide glue; linking must change the quiet
-  // high-band tone without changing its ordinary compressor parameters.
+  // A rhythmic bass trigger should move the sustained high tone through
+  // the shared main-signal detector. Constant tones settle to similar local
+  // and shared gains, so their steady-state difference is not a link test.
   set(53,2);set(12,1);set(24,1);set(5,1);set(17,1);
-  const auto unlinked=render(256),linked=render(512);
-  double us=0.,uc=0.,ls=0.,lc=0.;for(size_t i=0;i<linked.size();++i){const double ph=2*pi*2400.*double(i)/rate;us+=unlinked[i]*std::sin(ph);uc+=unlinked[i]*std::cos(ph);ls+=linked[i]*std::sin(ph);lc+=linked[i]*std::cos(ph);}
-  require(std::hypot(us,uc)>1.,"native glue link reference missing");const double linkDb=20.*std::log10(std::max(std::hypot(ls,lc)/std::hypot(us,uc),1e-12));std::cout<<"NATIVE GLUE LINK quiet-band change "<<linkDb<<" dB"<<std::endl;require(linkDb<-.5&&linkDb> -2.1,"native glue link did not coordinate bands");
+  const auto glueDry=render(8192),unlinked=render(256),linked=render(512);
+  auto tone=[&](const std::vector<double>& samples,double hz,double start,double end){
+    double c=0.,s=0.;int count=0;
+    for(size_t i=0;i<samples.size();++i){const double t=double(i)/rate,ph=std::fmod(t,.5);if(ph<start||ph>=end)continue;const double angle=2*pi*hz*t;c+=samples[i]*std::cos(angle);s+=samples[i]*std::sin(angle);++count;}
+    require(count>0,"native glue window missing");return 2.*std::hypot(c,s)/count;
+  };
+  auto relative=[&](const std::vector<double>& output,double hz,double start,double end){const double ref=tone(glueDry,hz,start,end);require(ref>.005,"native glue reference tone missing");return 20.*std::log10(std::max(tone(output,hz,start,end)/ref,1e-12));};
+  const double low=relative(linked,90.,.05,.10),high=relative(linked,2400.,.05,.10),quiet=relative(linked,2400.,.35,.45),local=relative(unlinked,2400.,.05,.10),localQuiet=relative(unlinked,2400.,.35,.45);
+  std::cout<<"NATIVE GLUE LINK bass / high during trigger "<<low<<" / "<<high<<" dB; high between triggers "<<quiet<<" dB; unlinked high "<<local<<" / "<<localQuiet<<" dB"<<std::endl;
+  require(low<-.5&&high<-.5&&low>-2.1&&high>-2.1,"native linked glue depth outside gentle budget");
+  require(std::abs(low-high)<.35,"native glue link did not coordinate bands");
+  require(high<quiet-.5&&(quiet-high)>(localQuiet-local)+.35,"native glue link lacks shared rhythmic movement");
   // One conventional external compressor; low-frequency trigger rejected by HP.
   set(53,1);set(12,3);set(86,0);set(4,-25);set(5,8);set(10,12);set(54,0);set(124,0);set(125,0);
   const auto detectorOff=render(1024);set(124,500);const auto detectorOn=render(1024);
