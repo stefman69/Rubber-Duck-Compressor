@@ -55,7 +55,7 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
     auto sp=name("Spectral sidechain");GetParam(spectralIdx(b))->InitBool(sp.c_str(),true);
     auto gl=name("Glue strength");GetParam(glueIdx(b))->InitDouble(gl.c_str(),0.,0.,3.,.1,"amt");
     auto wa=name("Internal warmth");GetParam(warmthIdx(b))->InitDouble(wa.c_str(),0.,0.,100.,1.,"%");
-    auto dt=name("Detail (upward compression)");GetParam(detailIdx(b))->InitDouble(dt.c_str(),0.,0.,100.,1.,"%");
+    auto dt=name("Lift");GetParam(detailIdx(b))->InitDouble(dt.c_str(),0.,0.,100.,1.,"%");
     auto am=name("Auto makeup amount");GetParam(autoMakeupIdx(b))->InitDouble(am.c_str(),0.,0.,100.,1.,"%");
   }
 #if IPLUG_EDITOR
@@ -132,7 +132,7 @@ void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
   for(int i=0;i<frames;++i){const auto x=layout.read(in,i);
     auto processed=engine.tick(x[0],x[1],x[2],x[3],layout.sideConnected());
     auto y=layout.adapt(outputAudit.tick(audit,processed,x[0],x[1],x[2],x[3],layout.sideConnected()));
-    if(learning&&learner.capturing()){analysisEngine.tick(x[0],x[1],request.internal?x[0]:x[2],request.internal?x[1]:x[3],request.internal||layout.sideConnected(),&analysis);if(request.internal){analysis.narrowMeasured=true;analysis.narrowPeak=learnProbe.tick(x[0],x[1],learnSettings.cross,learnSettings.count);}learner.push(analysis);}
+    if(learning&&learner.capturing()){analysisEngine.tick(x[0],x[1],request.internal?x[0]:x[2],request.internal?x[1]:x[3],request.internal||layout.sideConnected(),&analysis);if(request.internal){analysis.narrowMeasured=true;analysis.narrowPeak=learnProbe.tick(x[0],x[1],learnSettings.cross,learnSettings.count);analysis.narrowLower=learnProbe.lowerPeaks();}learner.push(analysis);}
     if(ol)out[0][i]=sample(y[0]);if(orr)out[1][i]=sample(y[1]);
     if(playing){mb4::Quad gr{}, detector{},focus{},focusDetector{};for(int j=0;j<4;++j){gr[j]=engine.effectiveReduction(j);detector[j]=engine.detectorAmplitude(j);focus[j]=engine.focusReduction(j);focusDetector[j]=engine.focusDetector(j);}
     const auto graph=layout.adapt(engine.compressionSignal());

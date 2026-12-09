@@ -63,16 +63,23 @@ class InternalDetectorProbe {
   struct Cell { Coeff coeff{}; std::array<std::array<Biquad,2>,2> detector{}; double hz=0.,peak=0.,decay=0.; int owner=0; };
   std::array<Cell,spectralCells> cells{};
   int valid=0,hop=48,phase=0,count=0;
-  std::array<double,3> cross{}; Quad held{};
+  std::array<double,3> cross{}; Quad held{},lower{};
 public:
-  void reset(double sr){valid=phase=count=0;held={};hop=std::max(16,int(sr*.001));for(int i=0;i<spectralCells;++i){const double f=spectralHz(i);if(f>=sr*.45)break;SpectralCell reference;reference.configure(f,sr,true);auto& c=cells[i];c={};c.hz=f;c.coeff=reference.detectorCoeff;c.decay=reference.peakDecay;++valid;}}
+  void reset(double sr){valid=phase=count=0;held={};lower={};hop=std::max(16,int(sr*.001));for(int i=0;i<spectralCells;++i){const double f=spectralHz(i);if(f>=sr*.45)break;SpectralCell reference;reference.configure(f,sr,true);auto& c=cells[i];c={};c.hz=f;c.coeff=reference.detectorCoeff;c.decay=reference.peakDecay;++valid;}}
   Quad tick(double l,double r,const std::array<double,3>& x,int n){
-    if(count!=n||cross!=x){count=n;cross=x;phase=0;held={};for(int i=0;i<valid;++i){auto& c=cells[i];c.owner=bandAt(c.hz,x,n);c.detector={};c.peak=0.;}}
+    if(count!=n||cross!=x){count=n;cross=x;phase=0;held={};lower={};for(int i=0;i<valid;++i){auto& c=cells[i];c.owner=bandAt(c.hz,x,n);c.detector={};c.peak=0.;}}
     for(int i=0;i<valid;++i){auto& c=cells[i];double v[2]={l,r};for(int ch=0;ch<2;++ch)for(auto& f:c.detector[ch])v[ch]=f.tick(v[ch],c.coeff);c.peak=std::max(c.peak*c.decay,std::max(std::abs(v[0]),std::abs(v[1])));}
-    if(++phase>=hop){phase=0;held={};const double fullWeight=amp(-2.);for(int i=0;i<valid;++i){const auto& c=cells[i];const auto p=internalLocalPeak(c.peak,i?cells[i-1].peak:0.,i+1<valid?cells[i+1].peak:0.,i&&i+1<valid);if(p.amplitude==0.)continue;double strongest=c.peak;for(int j=std::max(0,i-6);j<=std::min(valid-1,i+6);++j)strongest=std::max(strongest,cells[j].peak);
-      if(c.peak>=strongest*fullWeight)held[c.owner]=std::max(held[c.owner],p.amplitude);}}
+    if(++phase>=hop){phase=0;held={};lower={};std::array<double,spectralCells> accepted{};const double fullWeight=amp(-2.);for(int i=0;i<valid;++i){const auto& c=cells[i];const auto p=internalLocalPeak(c.peak,i?cells[i-1].peak:0.,i+1<valid?cells[i+1].peak:0.,i&&i+1<valid);if(p.amplitude==0.)continue;double strongest=c.peak;for(int j=std::max(0,i-6);j<=std::min(valid-1,i+6);++j)strongest=std::max(strongest,cells[j].peak);
+      if(c.peak>=strongest*fullWeight){held[c.owner]=std::max(held[c.owner],p.amplitude);accepted[i]=p.amplitude;}}
+      // Weak but real local maxima, in the same detector domain as the live bank.
+      // Reject leakage/silence below the band's strongest peak by 36 dB.
+      for(int i=0;i<valid;++i){const auto& c=cells[i];const double v=accepted[i];
+        if(v<std::max(amp(-75.),held[c.owner]*amp(-36.)))continue;
+        if(lower[c.owner]==0.||v<lower[c.owner])lower[c.owner]=v;}}
+
     return held;
   }
+  Quad lowerPeaks()const{return lower;}
 };
 template<bool Internal> class SpectralBankImpl {
   static constexpr int cellCount=Internal?spectralCells:(spectralCells+3)/4;
@@ -82,9 +89,10 @@ template<bool Internal> class SpectralBankImpl {
   int hop=16;
   // A very deep narrow moving notch can turn pitch vibrato into tremolo.
   // Detect continuous movement of the dominant local peak (not jumps
-  // between distinct notes/partials), then crossfade to a stable band gain.
-  struct Motion { double center=0.,average=0.,travel=0.,mix=0.,targetMix=0.,gainDb=0.,targetDb=0.,history=0.; };
-  std::array<Motion,4> motion{}; double motionAverage=0.,motionTravel=0.,motionBlend=0.,motionDepth=0.;
+  // between distinct notes/partials), then stabilize only its local notch.
+  struct Motion { double center=0.,average=0.,travel=0.,mix=0.,targetMix=0.,gainDb=0.,targetDb=0.,history=0.; double a1=1.,a2=0.,a3=0.,k=0.,flat=0.; std::array<std::array<FocusFilter,3>,2> filter{}; };
+  static constexpr int motionTracks=8;
+  std::array<std::array<Motion,motionTracks>,4> motion{}; double motionAverage=0.,motionTravel=0.,motionBlend=0.,motionDepth=0.;
 
   // Bound the cascade at every frequency using the monotonic skirts of
   // each fixed-bandwidth notch. Subintervals are defined by actual centres;
@@ -152,7 +160,7 @@ public:
     if(++phase>=hop){phase=0;
       for(int i=0;i<valid;++i){auto& c=cells[i];c.level=p.band[c.owner].rms?std::sqrt(std::max(0.,c.power)):c.peak;}
       bool tail=false;
-      std::array<double,cellCount> centers{};Quad dominant{},dominantHz{},dominantTarget{};
+      std::array<double,cellCount> centers{},peakHz{},peakTarget{},peakAmplitude{};
       for(int i=0;i<valid;++i){auto& c=cells[i];const auto& b=p.band[c.owner];const auto& s=state[c.owner];
         centers[i]=c.center;double target=0.;if(sc&&active[c.owner]&&c.level>1e-10){
           // Reject sidelobes against nearby cells even across band boundaries.
@@ -176,14 +184,14 @@ public:
               const double t=std::exp(-double(hop)/(rate*.012));
               centers[i]=c.reduction==0.?desired:desired+t*(c.center-desired);
               const double level=db(local.amplitude);
-              target=curve(level,b.threshold,std::max(1.,b.ratio),b.knee,b.range)*weight;
-              if(local.amplitude>dominant[c.owner]){dominant[c.owner]=local.amplitude;dominantHz[c.owner]=desired;dominantTarget[c.owner]=target;}
+              target=(p.dynamicsResponse==MuResponse?muCurve(level,b.threshold,std::max(1.,b.ratio),b.knee,b.range):curve(level,b.threshold,std::max(1.,b.ratio),b.knee,b.range))*weight;
+              if(weight>.75&&target<-.1){peakAmplitude[i]=local.amplitude;peakHz[i]=desired;peakTarget[i]=target;}
             }
           }
         }
         if constexpr(Internal){
           // Spend broadband reduction first; the local peak only adds the residual.
-          if(active[c.owner]){if(glueBudget(b)>0.)target=std::min(0.,target-s.reduction);c.reduction=s.peakRecovery.step(target,c.reduction,s.peakAttack,c.recoveryHistory);}
+          if(active[c.owner]){if(glueBudget(b)>0.)target=std::min(0.,target-s.reduction);c.reduction=p.dynamicsResponse==StandardResponse?s.peakRecovery.step(target,c.reduction,s.peakAttack,c.recoveryHistory):s.internalPeakModel.step(target,c.reduction,c.recoveryHistory);}
           else {c.recoveryHistory=0.;c.reduction=target+std::pow(s.release,hop)*(c.reduction-target);}
         }else {
           if(active[c.owner]&&sc)c.reduction=s.externalPeak.step(target,c.reduction,c.recoveryHistory);
@@ -191,15 +199,32 @@ public:
         }
         if(std::abs(c.reduction)<.0001)c.reduction=0.;
       }
-      if constexpr(Internal)for(int b=0;b<p.count;++b){auto& m=motion[b];const double hz=dominantHz[b];
-        if(active[b]&&hz>0.&&dominant[b]>amp(-75.)){
-          const double f=std::log2(hz);if(m.center==0.||std::abs(f-m.center)>.125){m.average=f;m.travel=0.;}else{m.average=f+motionAverage*(m.average-f);const double distance=std::abs(f-m.average);m.travel=distance+motionTravel*(m.travel-distance);}m.center=f;
-          const double depth=std::max(0.,-dominantTarget[b]);
-          m.targetMix=smoothstep((m.travel-.008)/.010)*smoothstep((depth-3.)/4.);
-          // Do not spend the existing broadband glue attenuation twice.
-          const double wanted=std::min(0.,dominantTarget[b]-state[b].reduction);
-          m.targetDb=wanted+motionDepth*(m.targetDb-wanted);
-        }else{m.center=m.average=m.travel=0.;m.targetMix=0.;m.targetDb*=motionDepth;}
+      if constexpr(Internal)for(int b=0;b<p.count;++b){
+        // Follow several simultaneous partials. Match in log-frequency,
+        // not by detector-cell index, so crossing a cell does not reset memory.
+        std::array<bool,motionTracks> used{};
+        for(int n=0;n<motionTracks;++n){int best=-1;double largest=amp(-75.);
+          for(int i=0;i<valid;++i)if(cells[i].owner==b&&peakAmplitude[i]>largest){best=i;largest=peakAmplitude[i];}
+          if(best<0||!active[b])break;
+          const double f=std::log2(peakHz[best]);const double depth=-peakTarget[best];peakAmplitude[best]=0.;
+          int slot=-1;double distance=.125;
+          for(int j=0;j<motionTracks;++j)if(!used[j]&&motion[b][j].center!=0.){
+            const double d=std::abs(f-motion[b][j].center);if(d<distance){distance=d;slot=j;}}
+          if(slot<0)for(int j=0;j<motionTracks;++j)if(!used[j]&&motion[b][j].center==0.&&motion[b][j].mix<1e-5){slot=j;break;}
+          if(slot<0)continue;used[slot]=true;auto& m=motion[b][slot];
+          if(m.center==0.){m.average=f;m.travel=0.;}else{m.average=f+motionAverage*(m.average-f);const double d=std::abs(f-m.average);m.travel=d+motionTravel*(m.travel-d);}m.center=f;
+          m.targetMix=smoothstep((m.travel-.005)/.008)*smoothstep((depth-2.)/3.);
+          if(m.targetMix>0.){const double center=std::clamp(std::exp2(m.average),20.,rate*.449);
+            const double shallow=smoothstep((12.-depth)/6.);m.flat=shallow;
+            const double travel=2.*std::log(2.)*std::max(.008,m.travel);
+            const double narrow=std::clamp(.75*std::cbrt(amp(-depth))/travel,1.5,12.);
+            const double broad=std::clamp(.7*amp(-depth)/travel,.75,12.);
+            const double q=broad+shallow*(narrow-broad);
+            const double g=std::tan(pi*center/rate);m.k=1./q;m.a1=1./(1.+g*(g+m.k));m.a2=g*m.a1;m.a3=g*m.a2;}
+          const double available=std::max(0.,p.band[b].range+state[b].reduction);
+          const double wanted=std::clamp(peakTarget[best]-state[b].reduction,-.92*available,0.);m.targetDb=wanted+motionDepth*(m.targetDb-wanted);
+        }
+        for(int j=0;j<motionTracks;++j)if(!used[j]){auto& m=motion[b][j];m.center=m.average=m.travel=0.;m.targetMix=0.;m.targetDb*=motionDepth;}
       }
       Quad scales{1.,1.,1.,1.};
       if constexpr(Internal)for(int b=0;b<p.count;++b)scales[b]=capBand(b,std::max(0.,p.band[b].range-std::max(glueBudget(p.band[b]),p.band[b].source==InternalBand&&p.band[b].spectral?-state[b].reduction:0.)),centers);
@@ -221,13 +246,20 @@ public:
         }else {c.audio={};c.audioGain=1.;}
       }else if(std::abs(c.applied)>.0005){for(int ch=0;ch<2;++ch)wet[c.owner][ch]=c.audio[ch].tick(wet[c.owner][ch],c.eq);deepest[c.owner]=std::min(deepest[c.owner],c.applied);}else c.audio={};
     }
-    if constexpr(Internal)for(int b=0;b<p.count;++b){auto& m=motion[b];const auto& st=state[b];
-      m.mix=m.targetMix+motionBlend*(m.mix-m.targetMix);
-      m.gainDb=st.recovery.step(m.targetDb,m.gainDb,st.attack,m.history);
-      if(m.mix<1e-8)m.mix=0.;
-      const double g=amp(m.gainDb);
-      if(m.mix>0.)for(int ch=0;ch<2;++ch)wet[b][ch]+=m.mix*(before[b][ch]*g-wet[b][ch]);
-      deepest[b]=db(deepestGain[b]+m.mix*(g-deepestGain[b]));
+    if constexpr(Internal)for(int b=0;b<p.count;++b){const auto& st=state[b];deepest[b]=db(deepestGain[b]);
+      for(auto& m:motion[b]){
+        m.mix=m.targetMix+motionBlend*(m.mix-m.targetMix);
+        m.gainDb=st.recovery.step(m.targetDb,m.gainDb,st.attack,m.history);
+        if(m.mix<1e-8)m.mix=0.;
+        if(m.mix>0.||m.targetMix>0.){const double g=amp(m.gainDb);for(int ch=0;ch<2;++ch){
+          const double u=m.filter[ch][0].tick(before[b][ch]*g-wet[b][ch],m.a1,m.a2,m.a3,m.k);
+          const double v=m.filter[ch][1].tick(u,m.a1,m.a2,m.a3,m.k);
+          const double w=m.filter[ch][2].tick(v,m.a1,m.a2,m.a3,m.k);
+          const double correction=u+m.flat*(2.*u-3.*v+w);
+          wet[b][ch]+=m.mix*correction;}
+          deepest[b]=std::min(deepest[b],db(deepestGain[b]+m.mix*(g-deepestGain[b])));
+        }else m.filter={};
+      }
     }
     for(int b=0;b<p.count;++b)if(deepest[b]<0.){
       double combined=deepest[b];if constexpr(Internal)if(p.band[b].source==InternalBand&&p.band[b].spectral)combined+=state[b].reduction;

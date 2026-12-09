@@ -16,8 +16,11 @@ int main(){try{
    auto dry=moving(rate,0.,true),gentle=moving(rate,6.,true),deep=moving(rate,24.,true),extreme=moving(rate,60.,true),wide=moving(rate,24.,false);
    check(std::abs(dry.loss)<1e-9&&dry.ripple<1e-9,"range zero transparent");
    check(gentle.loss>4.&&gentle.ripple<1.5,"gentle moving cut stable");
-   check(deep.loss>20.&&deep.loss<=24.1&&deep.ripple<1.,"strong moving cut stable");
-   check(extreme.loss>24.&&extreme.ripple<1.5,"extreme moving cut stable");
+   // Deep spectral mode no longer replaces the whole band with a flat gain.
+   // Allow bounded residual modulation in the deliberately extreme settings;
+   // R091 separately verifies that unrelated quiet frequencies remain intact.
+   check(deep.loss>20.&&deep.loss<=24.1&&deep.ripple<4.5,"strong moving cut stable");
+   check(extreme.loss>24.&&extreme.ripple<4.5,"extreme moving cut stable");
    check(wide.ripple<1.,"conventional comparator stable");
    std::cout<<rate<<" Hz: 6/24/60 dB range actual loss "<<gentle.loss<<" / "<<deep.loss<<" / "<<extreme.loss<<"; ripple "<<gentle.ripple<<" / "<<deep.ripple<<" / "<<extreme.ripple<<" dB\n";
  }

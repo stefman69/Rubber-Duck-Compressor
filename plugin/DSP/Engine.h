@@ -201,7 +201,7 @@ inline int bandAt(double hz,const std::array<double,3>& cross,int n){int b=0;for
 inline std::array<double,3> safeCross(std::array<double,3> x){x[0]=std::clamp(x[0],40.,300.);x[1]=std::clamp(x[1],330.,2000.);x[2]=std::clamp(x[2],2200.,16000.);return x;}
 
 // Raw pre-gain crossover data; optional, only requested during learning.
-struct AnalysisSample { Quad mainPower{},sidePower{},sidePeak{},focusPeak{}; double mainPeak=0,fullSidePeak=0; Quad narrowPeak{},mainBandPeak{}; bool narrowMeasured=false,mainPeakMeasured=false; Quad mainLinkedPower{}; bool linkedPowerMeasured=false; };
+struct AnalysisSample { Quad mainPower{},sidePower{},sidePeak{},focusPeak{}; double mainPeak=0,fullSidePeak=0; Quad narrowPeak{},mainBandPeak{}; bool narrowMeasured=false,mainPeakMeasured=false; Quad mainLinkedPower{}; bool linkedPowerMeasured=false; Quad narrowLower{}; };
 struct Tree {
   Split mid,low,high; std::array<Biquad,4> phase;
   Quad tick(double x,const std::array<LR,3>& c,int count=4){
@@ -292,12 +292,9 @@ struct FlatFocus {
   double tick(int ch,double x){for(int i=0;i<flatOrder;++i)x=states[ch][i].tick(x,c[i]);return x;}
 };
 struct Band { double threshold=-18,ratio=1,attack=10,release=100,knee=6,makeup=0,range=24,mix=1; int source=InternalBand; bool rms=false,bypass=false,solo=false; bool spectral=false; double glue=0., autoMakeup=0., warmth=0., detail=0.; bool focus=false,focusFlat=false,manualFocus=false,fixedFocus=false; double focusHz=1000,focusQ=2,focusDepth=12,focusWidth=0,focusThreshold=defaultFocusThreshold,focusRatio=defaultFocusRatio; };
-// Preserve the original 0..3 host parameter and gentle learned region.
-// The top third opens a substantially stronger, adaptive manual compressor.
-inline double glueUpper(double x){return std::clamp(x-2.,0.,1.);}
-inline double glueLimit(double x){return std::clamp(x,0.,3.)+9.*glueUpper(x);}
+// Preserve the existing host parameter; use a gentle 0–4 dB glue budget.
+inline double glueLimit(double x){x=std::clamp(x,0.,3.);return x<=2.?x:2.+2.*(x-2.);}
 inline double glueBudget(const Band& b){return b.spectral&&b.source==InternalBand&&b.ratio>1.?std::min(glueLimit(b.glue),std::max(0.,b.range)*.5):0.;}
-inline double glueAdaptiveThreshold(double power){return std::clamp(10.*std::log10(std::max(power,1e-24))-10.,-85.,-20.);}
 enum SaturationCharacter { OriginalColor, TubeColor, TapeColor, TransformerColor, SaturationCharacterCount };
 inline constexpr const char* saturationCharacterNames[]={"Original","Tube-inspired","Tape-inspired","Transformer-inspired"};
 struct Settings { std::array<double,3> cross{120,800,4000}; std::array<Band,4> band{}; double output=0, masterMix=1, glueLink=0., detectorHP=0., detectorLP=0.; int audition=-1,count=4, saturationCharacter=OriginalColor, saturationOversampling=0, peakProtection=0, dynamicsResponse=StandardResponse, peakAlgorithm=0, sideDynamicsResponse=StandardResponse; };
@@ -412,42 +409,51 @@ struct WarmthState {
   void selectCharacter(int mode){for(int k=0;k<int(colors.size());++k){auto& c=colors[k];const double target=mode==k+1?1.:0.;c.blend=target+colorPole*(c.blend-target);if(target==0.&&c.blend<1.e-7)c={};}}
   double alternate(int k,int ch,double t,double norm,double safety){
     auto& c=colors[k];
+    // Learned/low amounts retain fixed analog headroom. Above 40%, the
+    // manual control progressively drives a level-relative nonlinear stage.
+    // Bound the drive on near-silence and do not boost the linear signal.
+    const double upper=std::clamp((amount-.4)/.6,0.,1.);
+    const double driveMix=upper*upper*(3.-2.*upper);
+    auto drivenHeadroom=[&](double fixed){return fixed+(std::min(fixed,std::max(.006,norm*.62))-fixed)*driveMix;};
+    auto namedResidual=[&](double shaped,double linear){
+      auto& mean=c.mean[ch];const double residual=shaped-linear;
+      mean=residual+dcPole*(mean-residual);
+      const double ac=shaped-mean;
+      auto& in=c.inPower[ch];auto& out=c.outPower[ch];
+      in=linear*linear+envelope*(in-linear*linear);out=ac*ac+envelope*(out-ac*ac);
+      const double match=1.+driveMix*(std::clamp(std::sqrt(in/std::max(out,1e-24)),.5,6.)-1.);
+      return amount*(ac*match-linear)*safety;
+    };
     if(k==5||k==6){
       // Named-model colors have fixed headroom, not a running RMS-normalized
       // transfer. Transformer-inspired rounding is predominantly odd; an
       // optical single-ended stage has more asymmetry. Subtract the linear
       // excitation and remove only residual DC, preserving small-signal gain.
-      const double headroom=k==5?.60:.56;
+      const double headroom=drivenHeadroom(k==5?.60:.56);
       const double z=std::clamp(t/headroom,-100.,100.),sq=z*z;
       const double shaped=k==5?headroom*(z/std::sqrt(1.+.65*sq)+.024*sq/(1.+sq)):
         headroom*(std::tanh(z+.22)-std::tanh(.22))/(1.-std::pow(std::tanh(.22),2));
-      const double residual=shaped-t;
-      auto& mean=c.mean[ch];mean=residual+dcPole*(mean-residual);
-      return amount*(residual-mean)*safety;
+      return namedResidual(shaped,t);
     }
     if(k==4){
       // Fixed calibrated digital headroom; never normalize quiet audio into
       // clipping. A small lagged component approximates short magnetic memory
       // (not a full hysteresis loop). Subtract the same linear excitation so
       // small-signal gain stays unity, including in the oversampled path.
-      constexpr double headroom=.55;
+      const double headroom=drivenHeadroom(.55);
       auto& rem=c.remanence[ch];rem=t+tapeLag*(rem-t);
       const double excitation=.86*t+.14*rem;
       const double z=std::clamp(excitation/headroom,-100.,100.);
-      const double residual=headroom*std::tanh(z)-excitation;
-      auto& mean=c.mean[ch];mean=residual+dcPole*(mean-residual);
-      return amount*(residual-mean)*safety;
+      return namedResidual(headroom*std::tanh(z),excitation);
     }
     if(k==3){
       // Fixed headroom, push-pull-inspired soft transfer with small imbalance.
       // Unlike the generic tube color, quiet input is NOT normalized into the
       // nonlinear region. Remove DC from the residual only; preserve the dry path.
-      constexpr double headroom=.48;
+      const double headroom=drivenHeadroom(.48);
       const double z=std::clamp(t/headroom,-100.,100.), sq=z*z;
       const double shaped=headroom*(z/std::sqrt(1.+sq)+.075*sq/(1.+sq));
-      const double residual=shaped-t;
-      auto& mean=c.mean[ch];mean=residual+dcPole*(mean-residual);
-      return amount*(residual-mean)*safety;
+      return namedResidual(shaped,t);
     }
     const double z=std::clamp(t/norm,-12.,12.);double shaped=0.;
     if(k==0){ // Asymmetric soft transfer: even and odd harmonics.
@@ -601,17 +607,22 @@ struct DetailState {
     if(power>1e-8){if(reference==0.)reference=power;const double c=power>reference?refRise:refFall;reference=power+c*(reference-power);}
     // At higher amounts reach into ordinary quiet/medium passages, not just
     // extreme drops from the recent loudest passage. Keep the loud ceiling.
-    const double threshold=std::clamp(10.*std::log10(std::max(reference,1e-24))-6.+18.*std::clamp(amount,0.,1.),-55.,-18.);
+    const double a=std::clamp(amount,0.,1.);
+    const double refDb=10.*std::log10(std::max(reference,1e-24));
+    // Raise actual quiet phrases, including ones in relatively hot material.
+    // At high manual amounts provide a useful quiet-track floor as well.
+    const double threshold=std::clamp(std::max(refDb-5.+8.*a,-45.+33.*a),-65.,-6.);
     const double level=10.*std::log10(std::max(power,1e-24));
-    const double protect=std::clamp((threshold+6.-db(peak))/6.,0.,1.);
-    const double target=permitted?requested(level,threshold,amount)*protect*std::clamp(1.+attenuation/3.,0.,1.):0.;
+    const double ceiling=std::max(0.,std::min(-1.,threshold+3.)-db(peak));
+    const double target=permitted?std::min(ceiling,requested(level,threshold,amount))*std::clamp(1.+attenuation/3.,0.,1.):0.;
     gainDb+=std::clamp((target-gainDb)*(1.-(target>gainDb?rise:fall)),-maxFall,maxRise);
     if(target==0.&&gainDb<1e-6)gainDb=0.;
-    // Peak hold sets the target; the smoothed gain avoids sample-cycle modulation.
+    // Do not carry quiet-phrase boost into a loud onset.
+    gainDb=std::min(gainDb,ceiling);
     return amp(gainDb);
   }
 };
-struct BandState { double localPeakGlue=0.,appliedGlue=0.;bool peakGlueActive=false;double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,glueAverage=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0; RecoveryTiming recovery{},peakRecovery{}; OpticalEnvelope optical{}; FetEnvelope fet{}; VcaEnvelope vca{}; MuEnvelope mu{}; TapeEnvelope tape{}; ParallelEnvelope parallel{}; ExternalTiming external{},externalPeak{}; };
+struct BandState { double localPeakGlue=0.,appliedGlue=0.;bool peakGlueActive=false;double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,glueAverage=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0; RecoveryTiming recovery{},peakRecovery{}; OpticalEnvelope optical{}; FetEnvelope fet{}; VcaEnvelope vca{}; MuEnvelope mu{}; TapeEnvelope tape{}; ParallelEnvelope parallel{}; ExternalTiming external{},externalPeak{},internalPeakModel{}; };
 #include "Spectral.h"
 // Manual depth is a requested dynamic attenuation, not merely a ceiling.
 // Use a fixed 12 dB engagement span: at sufficient trigger level the full
@@ -656,7 +667,7 @@ struct DetectorEQ {
   }
 };
 class EngineCore {
-  double linkedDrive=0.,linkedMix=0.,linkedAttack=0.,linkedRelease=0.;
+  double linkedDrive=0.,linkedMix=0.,linkedAttack=0.,linkedRelease=0.,linkedPower=0.,linkedReference=0.;
   double sr=48000,smooth=0,rmsPole=0,glueAveragePole=0,output=0,masterMix=1; int countdown=0;
   Settings p{}; std::array<double,3> current{}; std::array<LR,3> filters{};
   std::array<Tree,2> main{},side{}; std::array<BandState,4> state{}; std::array<DetectorEQ,4> detectorEQ{};
@@ -667,7 +678,7 @@ class EngineCore {
   std::array<double,2> preTrim{};
   void updateFilters(){for(int i=0;i<3;++i)filters[i].set(current[i],sr);}
 public:
-  void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); linkedDrive=linkedMix=0.;linkedAttack=pole(20.,sr);linkedRelease=pole(100.,sr);rmsPole=pole(10,sr); glueAveragePole=pole(400,sr); main={};side={};state={};detectorEQ={};focus={};makeupMatch={};for(auto& m:makeupMatch)m.prepare(sr);warmth={};for(auto& w:warmth)w.prepare(sr);detail={};for(auto& d:detail)d.prepare(sr);spectral.reset(sr);internalPeaks.reset(sr); initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
+  void reset(double sampleRate){sr=std::max(8000.,sampleRate); smooth=pole(10,sr); linkedDrive=linkedMix=linkedPower=linkedReference=0.;linkedAttack=pole(20.,sr);linkedRelease=pole(100.,sr);rmsPole=pole(10,sr); glueAveragePole=pole(400,sr); main={};side={};state={};detectorEQ={};focus={};makeupMatch={};for(auto& m:makeupMatch)m.prepare(sr);warmth={};for(auto& w:warmth)w.prepare(sr);detail={};for(auto& d:detail)d.prepare(sr);spectral.reset(sr);internalPeaks.reset(sr); initialized=false;sideWasConnected=false;countdown=0;listen={1,0,0,0,0};effective={};detector={};}
   void clearInternalMode(int band){auto& s=state[band];s.reduction=s.history=s.extraGlue=s.gluePower=s.glueAverage=s.localPeakGlue=s.appliedGlue=0.;s.peakGlueActive=false;s.optical.clear();s.fet.memory=0.;s.vca.clear();s.mu.clear();s.tape.clear();detectorEQ[band]={};internalPeaks.clearBandReduction(band);makeupMatch[band].clearMeasurement();makeupMatch[band].resetGain();}
   // New detector source must not inherit attenuation from a different signal.
   void clearSpectralMode(int band){clearInternalMode(band);spectral.clearBandReduction(band);}
@@ -681,6 +692,7 @@ public:
     const bool responseChanged=p.dynamicsResponse!=v.dynamicsResponse;
     const bool sideResponseChanged=p.sideDynamicsResponse!=v.sideDynamicsResponse;
     p=v;
+    if(responseChanged)internalPeaks.clearResponseHistory();
     if(sideResponseChanged){spectral.clearResponseHistory();for(int i=0;i<4;++i){if(p.band[i].source>=ExternalBand)state[i].history=0.;focus[i].sideHistory=0.;}}
     for(int i=0;i<4;++i){auto& b=p.band[i]; auto& s=state[i]; s.attack=pole(std::max(.05,b.attack),sr);s.release=pole(std::max(1.,b.release),sr);
       if(responseChanged){s.optical.clear();s.fet.memory=0.;s.vca.clear();s.mu.clear();s.tape.clear();s.parallel.clear();}
@@ -690,7 +702,7 @@ public:
       if(p.dynamicsResponse==TapeResponse)s.tape.prepare(b.attack,b.release,sr);
       if(p.dynamicsResponse==ParallelResponse)s.parallel.prepare(b.attack,b.release,sr);
       if(p.dynamicsResponse==UpwardResponse)detail[i].prepareUpward(b.attack,b.release,sr);
-      s.glueAttack=pole(std::max(20.,b.attack),sr);s.glueRelease=pole(std::max(80.,b.release),sr);if(b.source<ExternalBand){const int hop=std::max(16,int(sr*.001));s.recovery.prepare(b.release,sr);if(p.dynamicsResponse==OpticalResponse)s.optical.prepare(b.attack,b.release,sr);s.peakRecovery.prepare(b.release,sr,hop);s.peakAttack=std::pow(s.attack,hop);}else{s.external.prepare(b.attack,b.release,sr,1,p.sideDynamicsResponse);s.externalPeak.prepare(b.attack,b.release,sr,16,p.sideDynamicsResponse);}if(s.source!=b.source||s.rms!=b.rms){s.rmsPower=0;s.history=0;focus[i].sideHistory=0.;s.optical.clear();s.fet.memory=0.;s.vca.clear();s.mu.clear();s.tape.clear();s.parallel.clear();if(s.source!=b.source){makeupMatch[i].clearMeasurement();makeupMatch[i].resetGain();warmth[i].clear();}s.source=b.source;s.rms=b.rms;}detectorEQ[i].configure(p.detectorHP,p.detectorLP,sr);}
+      s.glueAttack=pole(20.,sr);s.glueRelease=pole(150.,sr);if(b.source<ExternalBand){const int hop=std::max(16,int(sr*.001));s.recovery.prepare(b.release,sr);if(p.dynamicsResponse==OpticalResponse)s.optical.prepare(b.attack,b.release,sr);s.peakRecovery.prepare(b.release,sr,hop);s.internalPeakModel.prepare(b.attack,b.release,sr,hop,p.dynamicsResponse);s.peakAttack=std::pow(s.attack,hop);}else{s.external.prepare(b.attack,b.release,sr,1,p.sideDynamicsResponse);s.externalPeak.prepare(b.attack,b.release,sr,16,p.sideDynamicsResponse);}if(s.source!=b.source||s.rms!=b.rms){s.rmsPower=0;s.history=0;focus[i].sideHistory=0.;s.optical.clear();s.fet.memory=0.;s.vca.clear();s.mu.clear();s.tape.clear();s.parallel.clear();if(s.source!=b.source){makeupMatch[i].clearMeasurement();makeupMatch[i].resetGain();warmth[i].clear();}s.source=b.source;s.rms=b.rms;}detectorEQ[i].configure(p.detectorHP,p.detectorLP,sr);}
     if(!initialized){current=p.cross;updateFilters();output=p.output;masterMix=std::clamp(p.masterMix,0.,1.);bool any=false;for(int j=0;j<p.count;++j)any|=p.band[j].solo;for(int i=0;i<4;++i){state[i].blend=p.band[i].bypass?0:p.band[i].mix;state[i].solo=(!any||p.band[i].solo)?1:0;state[i].makeup=p.band[i].makeup;} listen={};listen[std::clamp(p.audition+1,0,4)]=1;initialized=true;}
   }
   std::array<double,2> tick(double l,double r,double sl,double srIn,bool sc,AnalysisSample* analysis=nullptr){
@@ -704,10 +716,9 @@ public:
     if(analysis){analysis->mainPeakMeasured=true;analysis->linkedPowerMeasured=true;analysis->mainPeak=std::max(std::abs(l),std::abs(r));analysis->fullSidePeak=sc?std::max(std::abs(sl),std::abs(srIn)):0.;for(int i=0;i<4;++i){analysis->mainPower[i]=.5*(a[i]*a[i]+b[i]*b[i]);analysis->mainLinkedPower[i]=std::max(a[i]*a[i],b[i]*b[i]);analysis->mainBandPeak[i]=std::max(std::abs(a[i]),std::abs(b[i]));analysis->sidePower[i]=.5*(c[i]*c[i]+d[i]*d[i]);analysis->sidePeak[i]=std::max(std::abs(c[i]),std::abs(d[i]));}}
     bool any=false;for(int j=0;j<p.count;++j)any|=p.band[j].solo;
     // Link only the independent main-signal glue envelopes, never the
-    // conventional/spectral detector or the manual focus cuts. The previous
-    // sample's local envelope supplies a normalized common demand; smoothing
-    // prevents jumps when a band enters/leaves the participating set.
-    std::array<double,4> linkLimit{};int linkedBands=0;double demand=0.;
+    // conventional/spectral detector or manual focus cuts. One detector
+    // measures the summed participating main bands; smooth the shared gain.
+    std::array<double,4> linkLimit{};int linkedBands=0;double demand=0.,busL=0.,busR=0.;
     const double requestedLink=std::clamp(p.glueLink,0.,1.);
     if(requestedLink>0.||linkedMix>0.){
       for(int i=0;i<p.count;++i){const auto& v=p.band[i];const auto& s=state[i];
@@ -715,16 +726,26 @@ public:
         const double peak=glueBudget(v),limit=peak>0.?peak:glueLimit(v.glue);
         if(limit<=0.)continue;
         linkLimit[i]=limit;++linkedBands;
-        const double local=peak>0.?s.localPeakGlue:s.extraGlue;
-        demand=std::max(demand,std::clamp(-local/limit,0.,1.));
+        busL+=a[i];busR+=b[i];
       }
+      // One stereo-linked RMS detector receives the sum before individual
+      // compression. A kick in one participating band moves the other bands
+      // together. Track the program level slowly; cap shared bus GR at 4 dB.
+      const double power=std::max(busL*busL,busR*busR);
+      linkedPower=power+rmsPole*(linkedPower-power);
+      if(linkedPower>1e-10){if(linkedReference==0.)linkedReference=linkedPower;
+        linkedReference=linkedPower+glueAveragePole*(linkedReference-linkedPower);}
+      const double level=10.*std::log10(std::max(linkedPower,1e-24));
+      const double ref=10.*std::log10(std::max(linkedReference,1e-24));
+      const double threshold=std::clamp(ref-5.,-60.,-8.);
+      demand=std::clamp(-curve(level,threshold,2.,6.,4.)/4.,0.,1.);
       const double pole=demand>linkedDrive?linkedAttack:linkedRelease;
       linkedDrive=demand+pole*(linkedDrive-demand);
       const double target=linkedBands>=2?requestedLink:0.;
       linkedMix=target+smooth*(linkedMix-target);
       if(linkedMix<1e-8)linkedMix=0.;
-    }else linkedDrive=0.;
-    auto linkedGain=[&](int i,double local){return linkedMix>0.&&linkLimit[i]>0.?local+linkedMix*(-linkLimit[i]*linkedDrive-local):local;};
+    }else linkedDrive=linkedPower=linkedReference=0.;
+    auto linkedGain=[&](int i,double local){return linkedMix>0.&&linkLimit[i]>0.?local+linkedMix*(-std::min(4.,linkLimit[i])*linkedDrive-local):local;};
     std::array<double,2> dry{}, wetOut{}, audition{};
     std::array<std::array<double,2>,4> spectralWet{};
     Quad focusDelta{};
@@ -749,22 +770,21 @@ public:
       const bool tape=conventionalInternal&&p.dynamicsResponse==TapeResponse;
       const bool parallel=conventionalInternal&&p.dynamicsResponse==ParallelResponse;
       double target=spectralActive(v)?0.:(conventionalInternal&&p.dynamicsResponse==MuResponse?muCurve(level,v.threshold,v.ratio,v.knee,v.range):curve(level,v.threshold,std::max(1.,v.ratio),std::max(0.,v.knee),std::max(0.,v.range)));
-      const double glue=glueBudget(v),upperGlue=glueUpper(v.glue);
+      const double glue=glueBudget(v);
       if(!optical||glue>0.)s.optical.clear();
       if(!fet||glue>0.)s.fet.memory=0.;
       if(!vca||glue>0.)s.vca.clear();
       if(!mu||glue>0.)s.mu.clear();
       if(!tape||glue>0.)s.tape.clear();
       if(!parallel||glue>0.)s.parallel.clear();
-      if(upperGlue>0.){const double mp=std::max(a[i]*a[i],b[i]*b[i]);s.glueAverage=mp+glueAveragePole*(s.glueAverage-mp);}
+      if(v.glue>0.){const double mp=std::max(a[i]*a[i],b[i]*b[i]);if(s.glueAverage==0.&&mp>1e-10)s.glueAverage=mp;else s.glueAverage=mp+glueAveragePole*(s.glueAverage-mp);}
       else s.glueAverage=0.;
       if(glue>0.){
         // Keep the previously calibrated gentle response for learned amounts.
         // At the manual upper end, progressively give glue its own lower knee
         // so it remains useful even when the peak threshold is set high.
-        const double threshold=v.threshold+upperGlue*(glueAdaptiveThreshold(s.glueAverage)-v.threshold);
-        const double ratio=std::min(1.6,std::max(1.,v.ratio));
-        target=curve(10.*std::log10(std::max(s.rmsPower,1e-24)),threshold,ratio+upperGlue*(4.-ratio),std::max(8.,v.knee),glue);
+        const double threshold=std::clamp(10.*std::log10(std::max(s.glueAverage,1e-24))-5.,-60.,-8.);
+        target=curve(10.*std::log10(std::max(s.rmsPower,1e-24)),threshold,2.,6.,glue);
       }
       if(glue>0.){
         // Keep local state separate from the linked gain so coupling cannot
@@ -863,10 +883,9 @@ public:
         const double power=std::max(a[i]*a[i],b[i]*b[i]);
         st.gluePower=power+rmsPole*(st.gluePower-power);
         const double level=10.*std::log10(std::max(st.gluePower,1e-24));
-        const double upper=glueUpper(amount);
-        const double mild=curve(level,-30.,1.6,12.,3.)*(amount/3.);
-        const double strong=upper>0.?curve(level,glueAdaptiveThreshold(st.glueAverage),4.,10.,12.):mild;
-        const double target=mild+upper*(strong-mild);
+        const double ref=10.*std::log10(std::max(st.glueAverage,1e-24));
+        const double threshold=std::clamp(ref-5.,-60.,-8.);
+        const double target=curve(level,threshold,2.,6.,4.)*(glueLimit(amount)/4.);
         const double t=target<st.extraGlue?st.glueAttack:st.glueRelease;
         st.extraGlue=target+t*(st.extraGlue-target);
         if(std::abs(st.extraGlue)<1e-8)st.extraGlue=0.;
@@ -915,10 +934,10 @@ public:
           const double blend=s.blend*s.solo;
           // Private model color modes are not exposed or serialized. User
           // choice of other colors remains authoritative.
-          const bool muTube=p.dynamicsResponse==MuResponse&&p.saturationCharacter==TubeColor&&!external&&!spectralActive(v);
-          const bool tapeHead=p.dynamicsResponse==TapeResponse&&p.saturationCharacter==TapeColor&&!external&&!spectralActive(v);
-          const bool fetTransformer=p.dynamicsResponse==FetResponse&&p.saturationCharacter==TransformerColor&&!external&&!spectralActive(v);
-          const bool opticalTube=p.dynamicsResponse==OpticalResponse&&p.saturationCharacter==TubeColor&&!external&&!spectralActive(v);
+          const bool muTube=p.dynamicsResponse==MuResponse&&p.saturationCharacter==TubeColor&&!external;
+          const bool tapeHead=p.dynamicsResponse==TapeResponse&&p.saturationCharacter==TapeColor&&!external;
+          const bool fetTransformer=p.dynamicsResponse==FetResponse&&p.saturationCharacter==TransformerColor&&!external;
+          const bool opticalTube=p.dynamicsResponse==OpticalResponse&&p.saturationCharacter==TubeColor&&!external;
           w.selectCharacter(muTube?4:tapeHead?5:fetTransformer?6:opticalTube?7:p.saturationCharacter,p.saturationOversampling);
           w.prepareTapeHead(spectralWet[i][0],spectralWet[i][1]);
           wetOut[0]+=w.tick(0,spectralWet[i][0])*m.gain*detailGain*blend;

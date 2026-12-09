@@ -69,7 +69,7 @@ class OutputReview {
     const double change=m.rmsDb()-r.rmsDb();
     // Intensity-aware guardrails, not a target loudness or an aesthetic score.
     const int rank=strengthRank(strength);const bool named=flavor!=CompressionFlavor::Adaptive;
-    const double maxLoss=external?(named?std::array<double,5>{5,9,13,17,21}[rank]:std::array<double,5>{5,9,15,24,30}[rank]):(named?std::array<double,5>{3,5,7,9,12}[rank]:std::array<double,5>{3,5,12,20,38}[rank]);
+    const double maxLoss=external?(named?std::array<double,5>{5,9,15,26,40}[rank]:std::array<double,5>{5,9,15,24,30}[rank]):(named?std::array<double,5>{3,6,12,22,36}[rank]:std::array<double,5>{3,5,12,20,38}[rank]);
     const double maxBoost=std::array<double,5>{3,5,7,9,11}[rank];
     double s=std::max(0.,-change-maxLoss)+std::max(0.,change-maxBoost);
     // In Limiter style, the sample-peak guard is an intentional stage.
@@ -80,13 +80,13 @@ class OutputReview {
     // Limit recurrent local loss/boost, not isolated sample peaks. The
     // intentional deep cuts of external and limiter models are exempt.
     if(named&&!external&&!limitingStyle(flavor)){
-      const double localLoss=std::array<double,5>{4.5,6.,8.,10.,13.}[rank];
+      const double localLoss=std::array<double,5>{4.5,8.,15.,28.,42.}[rank];
       const double localBoost=std::array<double,5>{4.,6.,8.,10.,12.}[rank];
       s+=std::max(0.,m.activeLoss90-localLoss)+std::max(0.,m.activeBoost90-localBoost);
     }
     s+=2.*std::max(0.,m.peakDb()-std::max(-.3,r.peakDb())-.2);
     // Only compare dynamic contrast when both groups actually contain signal.
-    if(!external&&r.quietN&&r.loudN&&r.contrast()>6.)s+=std::max(0.,r.contrast()-m.contrast()-(named?std::array<double,5>{3,5,7,9,12}[rank]:std::array<double,5>{3,5,12,18,32}[rank]));
+    if(!external&&r.quietN&&r.loudN&&r.contrast()>6.)s+=std::max(0.,r.contrast()-m.contrast()-(named?std::array<double,5>{3,6,12,24,36}[rank]:std::array<double,5>{3,5,12,18,32}[rank]));
     return s;
   }
 public:

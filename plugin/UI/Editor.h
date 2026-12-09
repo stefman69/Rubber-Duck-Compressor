@@ -107,7 +107,7 @@ struct Display {
   // Per-instance safety: the global Auto Apply preference is not permission to
   // overwrite compression restored by a host or manually changed by the user.
   bool settingsKnown=false,settingsProtected=false;unsigned restoreSeen=0;
-  std::array<double,NumParams> knownSettings{};
+  std::array<double,NumParams> knownSettings{};std::array<int,4> internalRouteChoice{{-1,-1,-1,-1}};
   std::array<std::vector<IControl*>,4> controls;int shownCount=0;
   Display(){spec.fill(-120);sideSpec.fill(-120);outputSpec.fill(-120);}
   static std::array<double,NumParams> params(MB4Dynamics& p){std::array<double,NumParams> values{};for(int i=0;i<NumParams;++i)values[i]=p.GetParam(i)->Value();return values;}
@@ -172,7 +172,7 @@ struct Display {
     const bool bus=role==mb4::Instrument::Drums||role==mb4::Instrument::MixBus||role==mb4::Instrument::Strings;
     // Modest coherence for internal multiband learning; deliberate external
     // separation takes precedence. Output review sees the same setting.
-    change(GlueLink,internal&&glueBands>=2?(bus?50.:25.):0.);
+    if(internal&&glueBands>=2)change(GlueLink,bus?100.:50.);
     // Conservative guided high-pass only when a conventional band is selected.
     // Frequency analysis remains raw; the output evaluator sees the same filter.
     bool conventional=false;for(int b=0;b<learnedCount;++b){const auto& q=core.bands[b];if(q.selected&&(internal?(q.source==mb4::InternalFull||q.wide):p.GetParam(spectralIdx(b))->Value()==0.))conventional=true;}
@@ -189,8 +189,8 @@ struct Display {
       change(PeakAlgorithm,flavor==mb4::CompressionFlavor::TrueLimiting?1:0);
     }
     if(internal&&flavor!=mb4::CompressionFlavor::Adaptive)change(SaturationStyle,mb4::styleColor(flavor,int(p.GetParam(SaturationStyle)->Value())));
-    for(int b=0;b<learnedCount;++b){const auto& q=core.bands[b];change(idx(b,Solo),0);const bool keep=manualFocusKept(b);if(!keep){change(manualFocusIdx(b),0);change(fixedFocusIdx(b),0);}if(internal)change(wideIdx(b),q.selected&&q.wide);const auto extras=mb4::extraWrites(internal?core.bands[b]:optionalGuessReady?extrasGuess.bands[b]:mb4::GuessBand{},true,{true,true,true});const int ids[]={glueIdx(b),autoMakeupIdx(b),warmthIdx(b)};for(int k=0;k<3;++k)if(extras[k].enabled)change(ids[k],extras[k].value);change(detailIdx(b),100.*detailFactor*(internal?mb4::styledDetail(q,p.strength,mb4::compressionFlavor(int(before[CompressionStyle]))):optionalGuessReady?mb4::externalDetailRecommendation(extrasGuess.bands[b],p.strength):0.));if(!q.selected){change(idx(b,Threshold),0);change(idx(b,Ratio),1);change(idx(b,Attack),10);change(idx(b,Release),100);change(idx(b,Knee),6);change(idx(b,Range),0);change(idx(b,Mix),100);change(idx(b,Mode),internal&&mb4::styleRms(flavor)?1.:0.);change(idx(b,Detector),internal?mb4::InternalBand:mb4::ExternalBand);if(!keep)change(focusIdx(b,FocusEnable),0);continue;}
-      ++selected;change(idx(b,Threshold),q.threshold);change(idx(b,Ratio),q.ratio);change(idx(b,Attack),q.attack);change(idx(b,Release),q.release);change(idx(b,Knee),q.knee);change(idx(b,Range),q.range);change(idx(b,Detector),q.source);change(idx(b,Mode),internal&&mb4::styleRms(flavor)?1.:0.);change(idx(b,Mix),q.mix*100.);change(idx(b,Bypass),0);
+    for(int b=0;b<learnedCount;++b){const auto& q=core.bands[b];change(idx(b,Solo),0);const bool keep=manualFocusKept(b);if(!keep){change(manualFocusIdx(b),0);change(fixedFocusIdx(b),0);}if(internal)change(wideIdx(b),q.selected&&q.wide);const auto extras=mb4::extraWrites(internal?core.bands[b]:optionalGuessReady?extrasGuess.bands[b]:mb4::GuessBand{},true,{true,true,true});const int ids[]={glueIdx(b),autoMakeupIdx(b),warmthIdx(b)};for(int k=0;k<3;++k)if(extras[k].enabled)change(ids[k],extras[k].value);change(detailIdx(b),100.*detailFactor*(internal?mb4::styledDetail(q,p.strength,mb4::compressionFlavor(int(before[CompressionStyle]))):optionalGuessReady?mb4::externalDetailRecommendation(extrasGuess.bands[b],p.strength):0.));if(!q.selected){change(idx(b,Threshold),0);change(idx(b,Ratio),1);change(idx(b,Attack),10);change(idx(b,Release),100);change(idx(b,Knee),6);change(idx(b,Range),0);change(idx(b,Mix),100);change(idx(b,Mode),internal&&q.wide&&mb4::styleRms(flavor)?1.:0.);change(idx(b,Detector),internal?mb4::InternalBand:mb4::ExternalBand);if(!keep)change(focusIdx(b,FocusEnable),0);continue;}
+      ++selected;change(idx(b,Threshold),q.threshold);change(idx(b,Ratio),q.ratio);change(idx(b,Attack),q.attack);change(idx(b,Release),q.release);change(idx(b,Knee),q.knee);change(idx(b,Range),q.range);change(idx(b,Detector),q.source);change(idx(b,Mode),internal&&q.wide&&mb4::styleRms(flavor)?1.:0.);change(idx(b,Mix),q.mix*100.);change(idx(b,Bypass),0);
       if(keep)continue;if(q.focus.hz>0){change(focusIdx(b,FocusHz),q.focus.hz);change(focusIdx(b,FocusQ),q.focus.q);change(focusIdx(b,FocusDepth),q.focus.depth);change(widthIdx(b),q.focus.width);change(shapeIdx(b),0);change(focusThresholdIdx(b),q.focus.threshold<=0.?q.focus.threshold:q.threshold);change(focusRatioIdx(b),q.ratio);change(focusIdx(b,FocusEnable),1);++focused;}else change(focusIdx(b,FocusEnable),0);}
 
   }
@@ -267,6 +267,10 @@ struct Display {
       if(!internal){optionalGuess=mb4::recommendMainExtras(result,learnedCount,p.strength,&profile,proposed);mb4::coordinateGuidedExternal(guess,optionalGuess,mainRole,sideRole,p.strength,learnedCount);mb4::coordinateExternalBudget(guess,optionalGuess,learnedCount);mb4::recommendExternalMix(guess,optionalGuess,mainRole,sideRole,p.strength,learnedCount,named);optionalGuessReady=optionalGuess.status==mb4::GuessStatus::Ready;}
       mb4::applyCompressionFlavor(guess,p.strength,flavor,!internal,(!internal&&optionalGuessReady)?&optionalGuess:nullptr);
       if(internal&&named)mb4::calibrateNamedModel(guess,result,p.strength,flavor);
+      if(internal)for(int b=0;b<learnedCount;++b){auto& q=guess.bands[b];const bool peaks=internalRouteChoice[b]<0?mb4::prefersInternalPeaks(flavor):internalRouteChoice[b]==0;
+        if(peaks)mb4::calibrateInternalPeaks(q,result,b,p.strength,flavor);
+        else if(internalRouteChoice[b]==1&&q.selected){q.wide=true;q.detectorCorrection=0.;}}
+
       if(!beginReview(p)){reviewPending=true;reviewDeadline=Clock::now()+std::chrono::seconds(6);learnStatus="Learning: waiting for contiguous audio to check output";}
     }else{char t[96];std::snprintf(t,sizeof(t),"Learning %s: %d%%",secondPass?"crossovers / focus":internal?"main audio dynamics":"sidechain peaks",p.learner.percent());learnStatus=t;}}
   void poll(MB4Dynamics& p){auto& t=p.telemetry;auto now=Clock::now();auto s=t.meters(meters);if(s!=seq){seq=s;last=now;live=true;}if(now-last>std::chrono::milliseconds(500)){meters.fill(0);live=false;}
@@ -438,11 +442,11 @@ public:
 };
 // Native popup uses the same automatable parameter IDs as R003.
 class SpectralToggle final:public IControl {
-  MB4Dynamics& p;int band;
+  MB4Dynamics& p;Display& d;int band;
 public:
-  SpectralToggle(const IRECT& r,MB4Dynamics& plug,int b):IControl(r),p(plug),band(b){}
+  SpectralToggle(const IRECT& r,MB4Dynamics& plug,Display& display,int b):IControl(r),p(plug),d(display),band(b){}
   bool IsDirty()override{return true;}
-  void OnMouseDown(float,float,const IMouseMod& m)override{if(!m.L)return;const int source=int(p.GetParam(idx(band,Detector))->Value());if(source==mb4::InternalFull)return;const int id=source==mb4::InternalBand?wideIdx(band):spectralIdx(band);writeParam(p,id,!p.GetParam(id)->Value());SetDirty(false);}
+  void OnMouseDown(float,float,const IMouseMod& m)override{if(!m.L)return;const int source=int(p.GetParam(idx(band,Detector))->Value());if(source==mb4::InternalFull)return;const int id=source==mb4::InternalBand?wideIdx(band):spectralIdx(band);if(writeParam(p,id,!p.GetParam(id)->Value())&&source==mb4::InternalBand){d.internalRouteChoice[band]=p.GetParam(id)->Value()!=0.?1:0;if(p.autoApplyLearn)d.requestRelearn(p,"Detector selected - waiting for audio");}SetDirty(false);}
   void Draw(IGraphics& g)override{const bool ext=p.GetParam(idx(band,Detector))->Value()>=mb4::ExternalBand;const bool on=p.GetParam(spectralIdx(band))->Value()!=0,wide=p.GetParam(wideIdx(band))->Value()!=0;const bool internalBand=p.GetParam(idx(band,Detector))->Value()==mb4::InternalBand;g.FillRoundRect((ext&&on)||(internalBand&&wide)?accent:grid,mRECT,3);label(g,mRECT,!ext?(internalBand?(wide?"Band comp":"Peak comp"):"Full band"):on?"Spectral SC":"Full band",11,ext||internalBand?ink:muted);}
 };
 class DetectorSelect final:public IControl {
@@ -467,7 +471,7 @@ class LearnStatus final:public IControl {
   Display& d;MB4Dynamics& p;
 public: LearnStatus(const IRECT& r,Display& state,MB4Dynamics& plug):IControl(r),d(state),p(plug){}bool IsDirty()override{return true;}
   void OnMouseDown(float,float,const IMouseMod& m)override{if(m.L&&p.effectAudit.load())p.effectAudit.store(0);}
-  void Draw(IGraphics& g)override{const int a=std::clamp(p.effectAudit.load(),0,6);if(a){const char* names[]={"","Glue","Recovery","Saturation","Detail","Matched processed","Matched clean"};char text[100];std::snprintf(text,sizeof(text),a>=5?"A/B %s | raw level difference %.1f dB | click to exit":"AUDITION %s delta %.1f dB | click to exit",names[a],p.effectAuditMilliDb.load()/1000.);plaque(g,mRECT,text,12,scColor);}else plaque(g,mRECT,d.learnStatus.c_str(),12,d.hasGuess?scColor:muted);}
+  void Draw(IGraphics& g)override{const int a=std::clamp(p.effectAudit.load(),0,6);if(a){const char* names[]={"","Glue","Recovery","Saturation","Lift","Matched processed","Matched clean"};char text[100];std::snprintf(text,sizeof(text),a>=5?"A/B %s | raw level difference %.1f dB | click to exit":"AUDITION %s delta %.1f dB | click to exit",names[a],p.effectAuditMilliDb.load()/1000.);plaque(g,mRECT,text,12,scColor);}else plaque(g,mRECT,d.learnStatus.c_str(),12,d.hasGuess?scColor:muted);}
 };
 class SettingsMenu final:public IControl {
   MB4Dynamics& p;Display& d;
@@ -530,7 +534,7 @@ public:CompressionStyleSelect(const IRECT& r,MB4Dynamics& plug,Display& state):I
   bool IsDirty()override{return true;}
   void Draw(IGraphics& g)override{std::string title="Style: ";title+=mb4::compressionStyleNames[int(mb4::compressionFlavor(int(p.GetParam(CompressionStyle)->Value())))];title+=" v";plaque(g,mRECT,title.c_str(),11,ink);}
   void OnMouseDown(float,float,const IMouseMod& m)override{if(!m.L)return;auto& menu=GetUI()->GetPromptMenu();menu.Clear();for(int i:mb4::compressionStyleMenuOrder){const auto f=mb4::compressionFlavor(i);const int n=mb4::preferredStyleBands(f);std::string t=mb4::compressionStyleNames[i];if(n)t+=" ("+std::to_string(n)+(n==1?" band)":" bands)");menu.AddItem(new IPopupMenu::Item(t.c_str(),int(p.GetParam(CompressionStyle)->Value())==i?IPopupMenu::Item::kChecked:0,1400+i),-1);}GetUI()->CreatePopupMenu(*this,menu,mRECT);}
-  void OnPopupMenuSelection(IPopupMenu* menu,int)override{if(!menu||!menu->GetChosenItem())return;const int n=menu->GetChosenItem()->GetTag()-1400;if(n<0||n>=mb4::compressionStyleCount||n==int(p.GetParam(CompressionStyle)->Value()))return;if(!writeParam(p,CompressionStyle,n))return;d.cancel(p);d.hasGuess=false;d.appliedGuess=false;const int preferred=mb4::preferredStyleBands(mb4::compressionFlavor(n));bool keep=false;for(int b=0;b<countOf(p);++b)keep|=p.GetParam(focusIdx(b,FocusEnable))->Value()!=0.&&(p.GetParam(manualFocusIdx(b))->Value()!=0.||p.GetParam(fixedFocusIdx(b))->Value()!=0.);if(p.autoApplyLearn){
+  void OnPopupMenuSelection(IPopupMenu* menu,int)override{if(!menu||!menu->GetChosenItem())return;const int n=menu->GetChosenItem()->GetTag()-1400;if(n<0||n>=mb4::compressionStyleCount||n==int(p.GetParam(CompressionStyle)->Value()))return;if(!writeParam(p,CompressionStyle,n))return;d.internalRouteChoice.fill(-1);d.cancel(p);d.hasGuess=false;d.appliedGuess=false;const int preferred=mb4::preferredStyleBands(mb4::compressionFlavor(n));bool keep=false;for(int b=0;b<countOf(p);++b)keep|=p.GetParam(focusIdx(b,FocusEnable))->Value()!=0.&&(p.GetParam(manualFocusIdx(b))->Value()!=0.||p.GetParam(fixedFocusIdx(b))->Value()!=0.);if(p.autoApplyLearn){
       // A sidechain conflict is frequency-specific. A named internal style's
       // preferred layout must not remove active external bands or their cuts.
       bool externalLayout=p.externalSeen||d.sideSignal();
@@ -619,7 +623,7 @@ inline void layout(MB4Dynamics& p,IGraphics* g){
   const char* names[4][4]={{"FULL RANGE","","",""},{"LOW","HIGH","",""},{"LOW","MID","HIGH",""},{"LOW","LOW MID","HIGH MID","HIGH"}};
   for(int n=1;n<=4;++n){auto attach=[&](IControl* c){g->AttachControl(c);d->controls[n-1].push_back(c);};
     const float w=1024.f/n;
-    for(int b=0;b<n;++b){float x=8+b*w;auto c=colors[b];float right=x+w-8;attach(new Plaque(IRECT(x,498,right-91,520),names[n-1][b],17,bandInk[b]));attach(new SpectralToggle(IRECT(right-88,499,right-2,519),p,b));attach(new Meter(IRECT(x+12,521,right-12,548),*d,4+b,1,c,true));
+    for(int b=0;b<n;++b){float x=8+b*w;auto c=colors[b];float right=x+w-8;attach(new Plaque(IRECT(x,498,right-91,520),names[n-1][b],17,bandInk[b]));attach(new SpectralToggle(IRECT(right-88,499,right-2,519),p,*d,b));attach(new Meter(IRECT(x+12,521,right-12,548),*d,4+b,1,c,true));
       attach(new DetectorSelect(IRECT(x+4,550,right-4,574),p,*d,b));
       for(int f=0;f<8;++f){float cell=(w-8)/4,xx=x+cell*(f%4),yy=576+67*(f/4);auto compact=style(c).WithLabelText(text(n==4?10:12).WithVAlign(EVAlign::Top)).WithValueText(text(n==4?11:13).WithVAlign(EVAlign::Bottom));attach(new PorcelainKnob(IRECT(xx,yy,xx+cell-2,yy+65),idx(b,f),fields[f],compact));}
       float cell=(right-x)/3;
@@ -628,7 +632,7 @@ inline void layout(MB4Dynamics& p,IGraphics* g){
       attach(new PorcelainToggle(IRECT(x+cell,711,x+2*cell,757),idx(b,Bypass),"Bypass",style(c),false));
       attach(new PorcelainToggle(IRECT(x+2*cell,711,right,757),idx(b,Solo),"Solo",style(c),false));
       attach(new FocusToggle(IRECT(x+5,759,x+(right-x)*.5f-2,776),p,*d,b));attach(new Listen(IRECT(x+(right-x)*.5f+2,759,right-5,776),p,b));
-      const int extraParams[]={autoMakeupIdx(b),glueIdx(b),warmthIdx(b),detailIdx(b)};const char* extraLabels[]={"Recovery","Glue","Saturation","Detail / Lift"};cell=(w-8)/4;
+      const int extraParams[]={autoMakeupIdx(b),glueIdx(b),warmthIdx(b),detailIdx(b)};const char* extraLabels[]={"Recovery","Glue","Saturation","Lift"};cell=(w-8)/4;
       attach(new PorcelainSurface(IRECT(x,778,right,842)));
       for(int k=0;k<4;++k){auto compact=style(c).WithLabelText(text(n==4?10:12).WithVAlign(EVAlign::Top)).WithValueText(text(n==4?11:13).WithVAlign(EVAlign::Bottom));attach(new PorcelainKnob(IRECT(x+k*cell,778,k==3?right:x+(k+1)*cell,842),extraParams[k],extraLabels[k],compact,false));}
     }
