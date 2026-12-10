@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "Branding.h"
+#include "UserPresets.h"
 #include "../DSP/OutputReview.h"
 namespace mb4ui {
 using namespace iplug;using namespace iplug::igraphics;
@@ -15,7 +16,7 @@ inline const IColor tub(255,255,255,251),tubGrid(100,197,216,217),foam(255,255,2
 inline const std::array<IColor,4> colors{{IColor(255,94,148,181),IColor(255,86,151,123),IColor(255,57,115,151),IColor(255,52,122,105)}};
 inline const std::array<IColor,4> bandInk{{IColor(255,57,115,151),IColor(255,52,122,105),IColor(255,48,99,137),IColor(255,40,103,87)}};
 inline constexpr float plotL=39,plotT=136,plotR=1001,plotB=470;
-inline IText text(float size,const IColor& c=ink){return IText(size,c,"Roboto-Regular");}
+inline IText text(float size,const IColor& c=ink){return IText(size,c,"DuckText");}
 inline void label(IGraphics& g,const IRECT& r,const char* s,float size=13,const IColor& c=ink){
   // Increase logical font size at every window scale. Fit long captions to
   // their available rectangle rather than clipping at narrow band counts.
@@ -96,7 +97,11 @@ inline bool writeParam(MB4Dynamics& p,int id,double value){auto* par=p.GetParam(
   p.BeginInformHostOfParamChangeFromUI(id);p.SendParameterValueFromUI(id,norm);p.EndInformHostOfParamChangeFromUI(id);
   p.SendParameterValueFromDelegate(id,par->GetNormalized(),true);return std::abs(par->GetNormalized()-norm)<.001;
 }
-inline void selectManualFocus(MB4Dynamics& p,int b){if(p.GetParam(fixedFocusIdx(b))->Value()==0.&&p.GetParam(manualFocusIdx(b))->Value()==0.)writeParam(p,manualFocusIdx(b),1.);}
+inline void selectManualFocus(MB4Dynamics& p,int b){
+  if(p.GetParam(fixedFocusIdx(b))->Value()!=0.||p.GetParam(manualFocusIdx(b))->Value()!=0.)return;
+  const bool external=p.GetParam(idx(b,Detector))->Value()>=mb4::ExternalBand;
+  writeParam(p,external?manualFocusIdx(b):fixedFocusIdx(b),1.);
+}
 inline mb4::Band bandOf(MB4Dynamics& p,int b){mb4::Band q;auto v=[&](int f){return p.GetParam(idx(b,f))->Value();};q.threshold=v(Threshold);q.ratio=v(Ratio);q.knee=v(Knee);q.range=v(Range);q.mix=v(Mix)/100.;q.source=int(v(Detector));q.bypass=v(Bypass)!=0;q.detail=p.GetParam(detailIdx(b))->Value()/100.;q.warmth=p.GetParam(warmthIdx(b))->Value()/100.;q.autoMakeup=p.GetParam(autoMakeupIdx(b))->Value()/100.;q.glue=p.GetParam(glueIdx(b))->Value();q.spectral=(q.source==mb4::InternalBand&&p.GetParam(wideIdx(b))->Value()==0.)||(q.source>=mb4::ExternalBand&&p.GetParam(spectralIdx(b))->Value()!=0);q.focus=p.GetParam(focusIdx(b,FocusEnable))->Value()!=0;q.manualFocus=p.GetParam(manualFocusIdx(b))->Value()!=0;q.fixedFocus=p.GetParam(fixedFocusIdx(b))->Value()!=0;q.focusHz=p.GetParam(focusIdx(b,FocusHz))->Value();q.focusQ=p.GetParam(focusIdx(b,FocusQ))->Value();q.focusDepth=p.GetParam(focusIdx(b,FocusDepth))->Value();q.focusWidth=p.GetParam(widthIdx(b))->Value();q.focusFlat=p.GetParam(shapeIdx(b))->Value()!=0;q.focusThreshold=p.GetParam(focusThresholdIdx(b))->Value();q.focusRatio=p.GetParam(focusRatioIdx(b))->Value();return q;}
 // The graph's target marker should follow the applied algorithm, not the
 // requested learning style. External and spectral detectors stay unchanged.
@@ -108,7 +113,7 @@ inline double displayTarget(double level,const mb4::Band& b,double master,int re
 struct Display {
   mb4::Spectrum fft;mb4::SpectrumFrame frame;std::array<float,mb4::Bins> spec{},sideSpec{},outputSpec{};mb4::MeterValues meters{};mb4::SpectralValues spectralGains{},internalCenters{};mb4::Quad glueGains{},makeupGains{};
   double rate=48000;unsigned seq=0,mask=0;bool valid=false,live=false,showSide=true,duplicate=false,showDucks=DuckPreference::load();std::filesystem::path duckPrefPath=DuckPreference::path();unsigned resetSeen=0,captureRoute=0,captureReset=0;bool captureContextKnown=false;using Clock=std::chrono::steady_clock;Clock::time_point last=Clock::now(),lastSpectrum=last;
-  mb4::PeakProfile profile,longProfile;std::unique_ptr<mb4::LongSpectrum> longFFT;mb4::Guess guess,optionalGuess;unsigned token=0;bool optionalGuessReady=false;bool hasGuess=false,appliedGuess=false,editedDuringLearn=false,secondPass=false,internal=false,manualPending=false;std::array<double,NumParams> before{};std::array<double,3> proposed{};mb4::FocusPlan focusPlan{};int learnedCount=4;std::string learnStatus="Waiting for audio"; IControl* strengthControl=nullptr;IControl* graphControl=nullptr;IControl* mainInstrumentControl=nullptr;IControl* sideInstrumentControl=nullptr;bool strengthVisible=false,sideInstrumentVisible=false,attached=false;
+  mb4::PeakProfile profile,longProfile;std::unique_ptr<mb4::LongSpectrum> longFFT;mb4::Guess guess,optionalGuess;unsigned token=0;bool optionalGuessReady=false;bool hasGuess=false,appliedGuess=false,editedDuringLearn=false,secondPass=false,internal=false,manualPending=false;std::array<double,NumParams> before{};std::array<double,3> proposed{};mb4::FocusPlan focusPlan{};int learnedCount=4;std::string learnStatus="Waiting for audio",presetName; IControl* strengthControl=nullptr;IControl* graphControl=nullptr;IControl* mainInstrumentControl=nullptr;IControl* sideInstrumentControl=nullptr;bool strengthVisible=false,sideInstrumentVisible=false,attached=false;
   mb4::ReviewCapture reviewCapture;std::unique_ptr<mb4::OutputReview> review;mb4::Guess softenedGuess,softenedExtras,conservativeGuess,conservativeExtras;unsigned reviewAttemptRevision=0;int reviewExtensions=0;double detailScale=1.;bool outputChecked=false,outputSafe=false,reviewPending=false;Clock::time_point reviewDeadline{};double reviewedRms=0.,reviewedPeak=0.;std::array<double,NumParams> reviewValues{};
   void clearReview(){review.reset();reviewCapture.clear();detailScale=1.;outputChecked=outputSafe=reviewPending=false;reviewAttemptRevision=reviewCapture.revision;reviewExtensions=0;}
   // Per-instance safety: the global Auto Apply preference is not permission to
@@ -171,7 +176,7 @@ struct Display {
   // All three effects are included in every complete recommendation.
   // Legacy permission IDs remain in saved state but no longer gate learning.
   const mb4::GuessBand& extraBand(int b)const{return optionalGuessReady?optionalGuess.bands[b]:guess.bands[b];}
-  bool externalSpectral(MB4Dynamics& p,int b)const{return externalRouteChoice[b]<0?p.GetParam(spectralIdx(b))->Value()!=0.:externalRouteChoice[b]!=0;}
+  bool externalSpectral(MB4Dynamics& p,int b)const{return externalRouteChoice[b]<0?(p.autoApplyLearn||p.GetParam(spectralIdx(b))->Value()!=0.):externalRouteChoice[b]!=0;}
   bool manualFocusKept(int b)const{return !replaceOldEdits&&before[focusIdx(b,FocusEnable)]!=0.&&(before[manualFocusIdx(b)]!=0.||before[fixedFocusIdx(b)]!=0.);}
   template<class Write> void recommendationWrites(MB4Dynamics& p,const mb4::Guess& core,const mb4::Guess& extrasGuess,double detailFactor,Write change,int& selected,int& focused)const{
     for(int i:mb4::boundaryIndices(learnedCount))if(i>=0)change(i,proposed[i]);
@@ -197,7 +202,11 @@ struct Display {
       change(PeakAlgorithm,flavor==mb4::CompressionFlavor::TrueLimiting?1:0);
     }
     if(internal&&flavor!=mb4::CompressionFlavor::Adaptive)change(SaturationStyle,mb4::styleColor(flavor,int(p.GetParam(SaturationStyle)->Value())));
-    for(int b=0;b<learnedCount;++b){const auto& q=core.bands[b];change(idx(b,Solo),0);const bool keep=manualFocusKept(b);if(!keep){change(manualFocusIdx(b),0);change(fixedFocusIdx(b),0);}if(internal)change(wideIdx(b),!q.selected||q.wide);else change(spectralIdx(b),externalSpectral(p,b)?1.:0.);const auto extras=mb4::extraWrites(internal?core.bands[b]:optionalGuessReady?extrasGuess.bands[b]:mb4::GuessBand{},true,{true,true,true});const int ids[]={glueIdx(b),autoMakeupIdx(b),warmthIdx(b)};for(int k=0;k<3;++k)if(extras[k].enabled)change(ids[k],extras[k].value);change(detailIdx(b),100.*detailFactor*(internal?mb4::styledDetail(q,p.strength,mb4::compressionFlavor(int(before[CompressionStyle]))):optionalGuessReady?mb4::externalDetailRecommendation(extrasGuess.bands[b],p.strength):0.));if(!q.selected){change(idx(b,Threshold),0);change(idx(b,Ratio),1);change(idx(b,Attack),10);change(idx(b,Release),100);change(idx(b,Knee),6);change(idx(b,Range),0);change(idx(b,Mix),100);change(idx(b,Mode),internal&&q.wide&&mb4::styleRms(flavor)?1.:0.);change(idx(b,Detector),internal?mb4::InternalBand:mb4::ExternalBand);if(!keep)change(focusIdx(b,FocusEnable),0);continue;}
+    for(int b=0;b<learnedCount;++b){const auto& q=core.bands[b];change(idx(b,Solo),0);const bool keep=manualFocusKept(b);if(!keep){change(manualFocusIdx(b),0);change(fixedFocusIdx(b),0);}else if((before[idx(b,Detector)]>=mb4::ExternalBand)!=(!internal)){
+        // Preserve the manually chosen frequency/depth, not a static EQ mode
+        // when the learned detector changes from internal to external.
+        change(manualFocusIdx(b),!internal);change(fixedFocusIdx(b),internal);
+      }if(internal)change(wideIdx(b),!q.selected||q.wide);else change(spectralIdx(b),externalSpectral(p,b)?1.:0.);const auto extras=mb4::extraWrites(internal?core.bands[b]:optionalGuessReady?extrasGuess.bands[b]:mb4::GuessBand{},true,{true,true,true});const int ids[]={glueIdx(b),autoMakeupIdx(b),warmthIdx(b)};for(int k=0;k<3;++k)if(extras[k].enabled)change(ids[k],extras[k].value);change(detailIdx(b),100.*detailFactor*(internal?mb4::styledDetail(q,p.strength,mb4::compressionFlavor(int(before[CompressionStyle]))):optionalGuessReady?mb4::externalDetailRecommendation(extrasGuess.bands[b],p.strength):0.));if(!q.selected){change(idx(b,Threshold),0);change(idx(b,Ratio),1);change(idx(b,Attack),10);change(idx(b,Release),100);change(idx(b,Knee),6);change(idx(b,Range),0);change(idx(b,Mix),100);change(idx(b,Mode),internal&&q.wide&&mb4::styleRms(flavor)?1.:0.);change(idx(b,Detector),internal?mb4::InternalBand:mb4::ExternalBand);if(!keep)change(focusIdx(b,FocusEnable),0);continue;}
       ++selected;change(idx(b,Threshold),q.threshold);change(idx(b,Ratio),q.ratio);change(idx(b,Attack),q.attack);change(idx(b,Release),q.release);change(idx(b,Knee),q.knee);change(idx(b,Range),q.range);change(idx(b,Detector),q.source);change(idx(b,Mode),internal&&q.wide&&mb4::styleRms(flavor)?1.:0.);change(idx(b,Mix),q.mix*100.);change(idx(b,Bypass),0);
       if(keep)continue;if(q.focus.hz>0){change(focusIdx(b,FocusHz),q.focus.hz);change(focusIdx(b,FocusQ),q.focus.q);change(focusIdx(b,FocusDepth),q.focus.depth);change(widthIdx(b),q.focus.width);change(shapeIdx(b),0);change(focusThresholdIdx(b),q.focus.threshold<=0.?q.focus.threshold:q.threshold);change(focusRatioIdx(b),q.ratio);change(focusIdx(b,FocusEnable),1);++focused;}else change(focusIdx(b,FocusEnable),0);}
 
@@ -273,9 +282,9 @@ struct Display {
       p.learner.cancel();token=0;
       if(!hasGuess){if(p.autoApplyLearn&&!editedDuringLearn&&guess.status==mb4::GuessStatus::NoSignal)p.learnAttempted=false;learnStatus=guess.status==mb4::GuessStatus::NoSignal?"Not enough audio - relearn":"No useful spectral overlap";return;}
       if(!validateCaptureContext(p))return;
-      if(!secondPass){auto candidate=mb4::proposeCross(profile,guess,proposed,learnedCount);for(int b=0;b<learnedCount;++b)if(manualFocusKept(b)){candidate=proposed;break;}if(!internal){focusPlan=mb4::planFocus(profile,guess,candidate,learnedCount);mb4::adjustFocusStrength(focusPlan,p.strength,named);mb4::guideFocusPlan(focusPlan,mainRole,sideRole);for(int b=0;b<learnedCount;++b)if(manualFocusKept(b)||!externalSpectral(p,b))focusPlan[b]={};}bool any=false;for(auto& f:focusPlan)any|=f.hz>0;if(candidate!=proposed||any){proposed=candidate;secondPass=true;hasGuess=false;if(internal){p.telemetry.popLatest(frame);profile.clear();longProfile.clear();if(longFFT)longFFT->clear();}reviewCapture.clear();token=p.learner.start(proposed,focusPlan,internal);learnStatus="Learning: calibrating crossovers / focus";return;}}
+      if(!secondPass){auto candidate=mb4::proposeCross(profile,guess,proposed,learnedCount);for(int b=0;b<learnedCount;++b)if(manualFocusKept(b)){candidate=proposed;break;}if(!internal){focusPlan=mb4::planFocus(profile,guess,candidate,learnedCount);mb4::adjustFocusStrength(focusPlan,p.strength,named);mb4::guideFocusPlan(focusPlan,mainRole,sideRole);mb4::lightAutomaticFocus(focusPlan,p.strength);for(int b=0;b<learnedCount;++b)if(manualFocusKept(b)||!externalSpectral(p,b))focusPlan[b]={};}bool any=false;for(auto& f:focusPlan)any|=f.hz>0;if(candidate!=proposed||any){proposed=candidate;secondPass=true;hasGuess=false;if(internal){p.telemetry.popLatest(frame);profile.clear();longProfile.clear();if(longFFT)longFFT->clear();}reviewCapture.clear();token=p.learner.start(proposed,focusPlan,internal);learnStatus="Learning: calibrating crossovers / focus";return;}}
       if(internal){mb4::guideInternal(guess,mainRole,calibration);if(!named)mb4::strengthenInternal(guess,p.strength);}
-      else{mb4::guideExternal(guess,mainRole,sideRole,p.strength,&profile,proposed,learnedCount);if(secondPass)mb4::calibrateFocus(guess,result,focusPlan,learnedCount,false);}
+      else{mb4::guideExternal(guess,mainRole,sideRole,p.strength,&profile,proposed,learnedCount);if(secondPass)mb4::calibrateFocus(guess,result,focusPlan,learnedCount,true);for(int b=0;b<learnedCount;++b)if(externalSpectral(p,b))mb4::calibrateLiveSidePeaks(guess,result,b,p.strength);}
       if(!internal){optionalGuess=mb4::recommendMainExtras(result,learnedCount,p.strength,&profile,proposed);mb4::coordinateGuidedExternal(guess,optionalGuess,mainRole,sideRole,p.strength,learnedCount);mb4::coordinateExternalBudget(guess,optionalGuess,learnedCount);mb4::recommendExternalMix(guess,optionalGuess,mainRole,sideRole,p.strength,learnedCount,named);optionalGuessReady=optionalGuess.status==mb4::GuessStatus::Ready;}
       mb4::applyCompressionFlavor(guess,p.strength,flavor,!internal,(!internal&&optionalGuessReady)?&optionalGuess:nullptr);
       if(internal&&named)mb4::calibrateNamedModel(guess,result,p.strength,flavor);
@@ -465,7 +474,13 @@ class DetectorSelect final:public IControl {
   MB4Dynamics& p;Display& d;int band;
 public:
   DetectorSelect(const IRECT& r,MB4Dynamics& plug,Display& display,int b):IControl(r),p(plug),d(display),band(b){}
-  void OnMouseDown(float x,float,const IMouseMod& m) override {if(!m.L)return;const int current=std::clamp(int(p.GetParam(idx(band,Detector))->Value()),0,3);if(x>=mRECT.L&&x<mRECT.L+24)writeParam(p,idx(band,Detector),(current+3)%4);else if(x<=mRECT.R&&x>mRECT.R-24)writeParam(p,idx(band,Detector),(current+1)%4);}
+  void OnMouseDown(float x,float,const IMouseMod& m) override {if(!m.L)return;const int current=std::clamp(int(p.GetParam(idx(band,Detector))->Value()),0,3);int next=current;if(x>=mRECT.L&&x<mRECT.L+24)next=(current+3)%4;else if(x<=mRECT.R&&x>mRECT.R-24)next=(current+1)%4;
+    if(next==current||!writeParam(p,idx(band,Detector),next))return;
+    // A manually placed internal EQ cut becomes a triggered duck when the
+    // user explicitly switches to a sidechain detector, and vice versa.
+    if((current>=mb4::ExternalBand)!=(next>=mb4::ExternalBand)&&p.GetParam(focusIdx(band,FocusEnable))->Value()!=0.&&(p.GetParam(manualFocusIdx(band))->Value()!=0.||p.GetParam(fixedFocusIdx(band))->Value()!=0.)){
+      writeParam(p,fixedFocusIdx(band),next<mb4::ExternalBand);writeParam(p,manualFocusIdx(band),next>=mb4::ExternalBand);
+    }}
   bool IsDirty() override{return true;}
   void Draw(IGraphics& g) override {const int source=std::clamp(int(p.GetParam(idx(band,Detector))->Value()),0,3);const bool ext=source>=2;const char* names[]={p.GetParam(wideIdx(band))->Value()!=0.?"Internal band":"Internal peaks","Internal full range","External band","External full range"};
     porcelainTiles(g,mRECT);label(g,mRECT,names[source],13,ext?scColor:ink);label(g,IRECT(mRECT.L+2,mRECT.T,mRECT.L+23,mRECT.B),"<",15,ink);label(g,IRECT(mRECT.R-23,mRECT.T,mRECT.R-2,mRECT.B),">",15,ink);
@@ -484,6 +499,72 @@ class LearnStatus final:public IControl {
 public: LearnStatus(const IRECT& r,Display& state,MB4Dynamics& plug):IControl(r),d(state),p(plug){}bool IsDirty()override{return true;}
   void OnMouseDown(float,float,const IMouseMod& m)override{if(m.L&&p.effectAudit.load())p.effectAudit.store(0);}
   void Draw(IGraphics& g)override{const int a=std::clamp(p.effectAudit.load(),0,6);if(a){const char* names[]={"","Glue","Recovery","Saturation","Lift","Matched processed","Matched clean"};char text[100];std::snprintf(text,sizeof(text),a>=5?"A/B %s | raw level difference %.1f dB | click to exit":"AUDITION %s delta %.1f dB | click to exit",names[a],p.effectAuditMilliDb.load()/1000.);plaque(g,mRECT,text,12,scColor);}else plaque(g,mRECT,d.learnStatus.c_str(),12,d.hasGuess?scColor:muted);}
+};
+// Preset operations run only from explicit editor actions. No audio-thread I/O.
+inline std::filesystem::path presetDirectory(){
+#ifdef MB4_WINDOW_SCALE_TEST
+  return WindowScalePreference::path().parent_path()/"presets";
+#else
+  auto p=mb4::AutoLearnPreference::path();return p.empty()?p:p.parent_path()/"Presets";
+#endif
+}
+using UserPreset=presets::State<NumParams>;
+inline UserPreset capturePreset(MB4Dynamics& p,Display& d,float scale){
+  UserPreset s;s.values=Display::params(p);s.prefs={int(p.strength),int(p.autoApplyLearn),int(d.showSide),int(d.showDucks),int(p.acceptMirroredAux.load()),std::clamp(int(std::lround(scale*100)),50,125)};return s;
+}
+inline bool applyPreset(MB4Dynamics& p,Display& d,const UserPreset& s,IGraphics& g){
+  if(!presets::valid(s.prefs))return false;
+  for(int i=0;i<NumParams;++i){auto* par=p.GetParam(i);double v=s.values[i];if(!std::isfinite(v)||v<par->GetMin()-1e-7||v>par->GetMax()+1e-7||std::abs(par->Constrain(v)-v)>1e-5)return false;}
+  auto old=Display::params(p);d.cancel(p);bool ok=true;
+  for(int i=0;i<NumParams;++i)if(std::abs(old[i]-s.values[i])>1e-8){if(!writeParam(p,i,s.values[i])||std::abs(p.GetParam(i)->Value()-s.values[i])>1e-5){ok=false;break;}}
+  bool rollback=true;if(!ok)for(int i=0;i<NumParams;++i)if(std::abs(p.GetParam(i)->Value()-old[i])>1e-8)rollback=writeParam(p,i,old[i])&&rollback;
+  if(ok){p.strength=mb4::Strength(s.prefs.strength);p.autoApplyLearn=s.prefs.autoApply!=0;d.showSide=s.prefs.showSide!=0;d.showDucks=s.prefs.showDucks!=0;p.acceptMirroredAux.store(s.prefs.mirroredAux!=0);}
+  p.audition.store(-1);p.effectAudit.store(0);p.restoredState.fetch_add(1,std::memory_order_release);d.observeRestore(p);if(ok)for(int b=0;b<4;++b){d.internalRouteChoice[b]=s.values[wideIdx(b)]==0.?1:0;d.externalRouteChoice[b]=s.values[spectralIdx(b)]!=0.?1:0;}p.SendCurrentParamValuesFromDelegate();d.syncCount(p);d.syncStrength(p);
+  if(ok&&std::abs(g.GetDrawScale()-s.prefs.scale*.01f)>.001f)g.Resize(PLUG_WIDTH,PLUG_HEIGHT,s.prefs.scale*.01f,true);
+  d.learnStatus=ok?"Preset loaded - select intensity/style to relearn":rollback?"Preset rejected by host - previous values restored":"Preset rejected - check host parameters";return ok;
+}
+// Dedicated scrollable overlay: do not change the other platform menus.
+class PresetList final:public IControl {
+  MB4Dynamics& p;Display& d;std::vector<std::filesystem::path> files;size_t first=0;
+  static constexpr float left=751,right=1004,top=110,row=22,itemsTop=top+row,footer=itemsTop+presets::pageSize*row,bottom=footer+row;
+  size_t maxFirst()const{return files.size()>presets::pageSize?files.size()-presets::pageSize:0;}
+  void scroll(int amount){if(amount<0)first-=std::min(first,size_t(-amount));else first=std::min(maxFirst(),first+size_t(amount));SetDirty(false);}
+  void loadFile(const std::filesystem::path& file){Hide(true);UserPreset s;if(!presets::load(file,s)){d.learnStatus="Invalid or incompatible preset";return;}if(applyPreset(p,d,s,*GetUI())){d.presetName=file.stem().u8string();presets::remember(presetDirectory(),file);}else d.learnStatus="Preset could not be applied";}
+public:
+  PresetList(MB4Dynamics& plug,Display& display):IControl(IRECT(left,top,right,bottom)),p(plug),d(display){SetTargetRECT(IRECT(0,0,PLUG_WIDTH,PLUG_HEIGHT));}
+  void open(){files=presets::catalog(presetDirectory());first=0;Hide(false);SetDirty(false);}
+  // Only the popup is dirty, not the full-editor dismissal hit area.
+  void OnResize()override{SetTargetRECT(IRECT(0,0,PLUG_WIDTH,PLUG_HEIGHT));SetDirty(false);}
+  void Draw(IGraphics& g)override{
+    g.FillRect(panel,IRECT(left,top,right,bottom));g.FillRect(grid,IRECT(left,top,right,itemsTop));
+    label(g,IRECT(left,top,left+42,itemsTop),"Up",12,first?ink:muted);
+    label(g,IRECT(right-48,top,right,itemsTop),"Down",12,first<maxFirst()?ink:muted);
+    std::string count=files.empty()?"No presets":std::to_string(first+1)+"-"+std::to_string(std::min(files.size(),first+presets::pageSize))+" / "+std::to_string(files.size());label(g,IRECT(left+42,top,right-48,itemsTop),count.c_str(),12,ink);
+    for(size_t n=0;n<presets::pageSize&&first+n<files.size();++n){auto name=files[first+n].stem().u8string();IRECT r(left,itemsTop+n*row,right,itemsTop+(n+1)*row);g.FillRect(name==d.presetName?accent:(n%2?panel:IColor(255,239,241,228)),r);label(g,r,name.c_str(),12,ink);}
+    g.FillRect(grid,IRECT(left,footer,right,bottom));label(g,IRECT(left,footer,right,bottom),"Open preset file...",12,ink);
+  }
+  void OnMouseWheel(float,float,const IMouseMod&,float delta)override{if(delta<0)scroll(1);else if(delta>0)scroll(-1);}
+  void OnMouseDown(float x,float y,const IMouseMod& m)override{if(!m.L)return;
+    if(x<left||x>right||y<top||y>=bottom){Hide(true);return;}
+    if(y<itemsTop){if(x<left+42)scroll(-10);else if(x>right-48)scroll(10);return;}
+    if(y>=footer){Hide(true);auto root=presetDirectory();WDL_String name,path;path.Set(root.u8string().c_str());GetUI()->PromptForFile(name,path,EFileAction::Open,"rdpreset");if(name.GetLength())loadFile(std::filesystem::u8path(name.Get()));return;}
+    const size_t n=first+size_t((y-itemsTop)/row);if(n<files.size())loadFile(files[n]);
+  }
+};
+class PresetSelect final:public IControl {
+  Display& d;PresetList* list;
+public:
+  PresetSelect(const IRECT& r,Display& display,PresetList* popup):IControl(r),d(display),list(popup){}
+  bool IsDirty()override{return true;}
+  void Draw(IGraphics& g)override{std::string t=d.presetName.empty()?"Presets v":d.presetName+" v";plaque(g,mRECT,t.c_str(),12,ink);}
+  void OnMouseDown(float,float,const IMouseMod& m)override{if(m.L)list->open();}
+};
+class PresetSave final:public IControl {
+  MB4Dynamics& p;Display& d;
+public:
+  PresetSave(const IRECT& r,MB4Dynamics& plug,Display& display):IControl(r),p(plug),d(display){}
+  void Draw(IGraphics& g)override{plaque(g,mRECT,"Save Preset",12,ink);}
+  void OnMouseDown(float,float,const IMouseMod& m)override{if(!m.L)return;auto root=presetDirectory();if(!presets::ensureDirectory(root)){d.learnStatus="Cannot create preset directory";return;}WDL_String name,path;path.Set(root.u8string().c_str());GetUI()->PromptForFile(name,path,EFileAction::Save,"rdpreset");if(!name.GetLength())return;auto file=presets::withExtension(std::filesystem::u8path(name.Get()));if(!presets::save(file,capturePreset(p,d,GetUI()->GetDrawScale()))){d.learnStatus="Preset save failed";return;}d.presetName=file.stem().u8string();d.learnStatus=presets::remember(root,file)?"Preset saved":"Preset saved - open file to load";}
 };
 class SettingsMenu final:public IControl {
   MB4Dynamics& p;Display& d;
@@ -529,7 +610,7 @@ class StrengthControl final:public IControl {
   MB4Dynamics& p;Display& d;
 public:StrengthControl(const IRECT& r,MB4Dynamics& plug,Display& state):IControl(r),p(plug),d(state){}
   bool IsDirty()override{return true;}
-  void OnMouseDown(float x,float,const IMouseMod& m)override{if(!m.L||!p.autoApplyLearn)return;int n=std::clamp(int((x-mRECT.L)/mRECT.W()*mb4::strengthCount),0,mb4::strengthCount-1);auto v=mb4::Strength(n);for(auto& route:d.externalRouteChoice)if(route<0)route=0;bool saved=p.setStrength(v);d.requestRelearn(p,"Intensity selected - waiting for audio",true);if(!saved)d.learnStatus="Strength changed - preference save failed";SetDirty(false);}
+  void OnMouseDown(float x,float,const IMouseMod& m)override{if(!m.L||!p.autoApplyLearn)return;int n=std::clamp(int((x-mRECT.L)/mRECT.W()*mb4::strengthCount),0,mb4::strengthCount-1);auto v=mb4::Strength(n);for(auto& route:d.externalRouteChoice)if(route<0)route=1;bool saved=p.setStrength(v);d.requestRelearn(p,"Intensity selected - waiting for audio",true);if(!saved)d.learnStatus="Strength changed - preference save failed";SetDirty(false);}
   void Draw(IGraphics& g)override{const char* names[]={"Weak","Light","Moderate","Aggressive","Heavy"};for(int n=0;n<mb4::strengthCount;++n){float x=mRECT.L+mRECT.W()*n/mb4::strengthCount;IRECT r(x,mRECT.T,x+mRECT.W()/mb4::strengthCount-1,mRECT.B);bool sel=int(p.strength)==n;g.FillRect(sel?accent:grid,r);label(g,r,names[n],12,ink);}}
 };
 class InstrumentSelect final:public IControl {
@@ -546,12 +627,25 @@ public:CompressionStyleSelect(const IRECT& r,MB4Dynamics& plug,Display& state):I
   bool IsDirty()override{return true;}
   void Draw(IGraphics& g)override{std::string title="Style: ";title+=mb4::compressionStyleNames[int(mb4::compressionFlavor(int(p.GetParam(CompressionStyle)->Value())))];title+=" v";plaque(g,mRECT,title.c_str(),11,ink);}
   void OnMouseDown(float,float,const IMouseMod& m)override{if(!m.L)return;auto& menu=GetUI()->GetPromptMenu();menu.Clear();for(int i:mb4::compressionStyleMenuOrder){const auto f=mb4::compressionFlavor(i);const int n=mb4::preferredStyleBands(f);std::string t=mb4::compressionStyleNames[i];if(n)t+=" ("+std::to_string(n)+(n==1?" band)":" bands)");menu.AddItem(new IPopupMenu::Item(t.c_str(),int(p.GetParam(CompressionStyle)->Value())==i?IPopupMenu::Item::kChecked:0,1400+i),-1);}GetUI()->CreatePopupMenu(*this,menu,mRECT);}
-  void OnPopupMenuSelection(IPopupMenu* menu,int)override{if(!menu||!menu->GetChosenItem())return;const int n=menu->GetChosenItem()->GetTag()-1400;if(n<0||n>=mb4::compressionStyleCount )return;if(!writeParam(p,CompressionStyle,n))return;if(p.autoApplyLearn){d.internalRouteChoice.fill(-1);d.externalRouteChoice.fill(0);}d.cancel(p);d.hasGuess=false;d.appliedGuess=false;const int preferred=mb4::preferredStyleBands(mb4::compressionFlavor(n));bool keep=false;for(int b=0;b<countOf(p);++b)keep|=p.GetParam(focusIdx(b,FocusEnable))->Value()!=0.&&(p.GetParam(manualFocusIdx(b))->Value()!=0.||p.GetParam(fixedFocusIdx(b))->Value()!=0.);if(p.autoApplyLearn){
+  void OnPopupMenuSelection(IPopupMenu* menu,int)override{if(!menu||!menu->GetChosenItem())return;const int n=menu->GetChosenItem()->GetTag()-1400;if(n<0||n>=mb4::compressionStyleCount )return;if(!writeParam(p,CompressionStyle,n))return;if(p.autoApplyLearn){d.internalRouteChoice.fill(-1);d.externalRouteChoice.fill(1);}d.cancel(p);d.hasGuess=false;d.appliedGuess=false;const int preferred=mb4::preferredStyleBands(mb4::compressionFlavor(n));bool keep=false;for(int b=0;b<countOf(p);++b)keep|=p.GetParam(focusIdx(b,FocusEnable))->Value()!=0.&&(p.GetParam(manualFocusIdx(b))->Value()!=0.||p.GetParam(fixedFocusIdx(b))->Value()!=0.);if(p.autoApplyLearn){
       // A sidechain conflict is frequency-specific. A named internal style's
       // preferred layout must not remove active external bands or their cuts.
       bool externalLayout=p.externalSeen||d.sideSignal();
       for(int b=0;b<countOf(p);++b)externalLayout|=p.GetParam(idx(b,Detector))->Value()>=mb4::ExternalBand;
-      if(preferred&&!keep&&!externalLayout){if(!writeParam(p,BandCount,preferred)){d.learnStatus="Style saved - band count rejected by host";SetDirty(false);return;}d.syncCount(p);}d.requestRelearn(p,"Style selected - waiting for audio",true);}else d.learnStatus="Style saved - choose bands / Learn to apply";SetDirty(false);}
+      if(preferred&&!keep&&!externalLayout){if(!writeParam(p,BandCount,preferred)){d.learnStatus="Style saved - band count rejected by host";SetDirty(false);return;}d.syncCount(p);}d.requestRelearn(p,"Style selected - waiting for audio",true);}else{
+      const auto f=mb4::compressionFlavor(n);const auto ref=mb4::manualStyleReference(f);bool ok=true;
+      auto put=[&](int id,double v){if(!writeParam(p,id,v))ok=false;};
+      put(AppliedDynamics,mb4::styleResponse(f));put(AppliedSideDynamics,mb4::sideStyleResponse(f));put(SaturationStyle,mb4::styleColor(f,int(p.GetParam(SaturationStyle)->Value())));
+      if(mb4::limitingStyle(f)){if(p.GetParam(PeakProtection)->Value()==0.)put(PeakProtection,2);put(PeakAlgorithm,f==mb4::CompressionFlavor::TrueLimiting?1:0);}
+      put(GlueLink,0.);
+      for(int b=0;b<countOf(p);++b){const bool external=p.GetParam(idx(b,Detector))->Value()>=mb4::ExternalBand;
+        put(idx(b,Threshold),ref.threshold);put(idx(b,Ratio),ref.ratio);put(idx(b,Attack),ref.attack);put(idx(b,Release),ref.release);put(idx(b,Knee),ref.knee);put(idx(b,Range),ref.range);put(idx(b,Mix),100.*ref.mix);put(idx(b,Mode),!external&&ref.rms?1.:0.);put(idx(b,Bypass),0.);put(idx(b,Solo),0.);
+        if(!external){put(idx(b,Detector),mb4::InternalBand);put(wideIdx(b),!ref.spectral);}
+        put(glueIdx(b),0.);put(autoMakeupIdx(b),0.);put(warmthIdx(b),100.*ref.warmth);put(detailIdx(b),100.*ref.detail);
+        if(p.GetParam(manualFocusIdx(b))->Value()==0.&&p.GetParam(fixedFocusIdx(b))->Value()==0.)put(focusIdx(b,FocusEnable),0.);
+      }
+      d.internalRouteChoice.fill(-1);d.externalRouteChoice.fill(-1);p.SendCurrentParamValuesFromDelegate();d.rearm(p);p.learnAttempted=true;d.settingsProtected=true;d.learnStatus=ok?"Model reference loaded - adjust threshold to taste":"Model reference - check host values";
+    }SetDirty(false);}
 };
 // Each button is a UI-only momentary routing choice, not a saved parameter.
 class FocusToggle final:public IControl {
@@ -604,11 +698,12 @@ public:Plaque(const IRECT& r,const char* s,float sz,const IColor& c):IControl(r)
 class Wordmark final:public IControl {IBitmap art;bool displayFont;
 public:Wordmark(const IRECT& r,const IBitmap& a,bool font):IControl(r),art(a),displayFont(font){SetIgnoreMouse(true);}void Draw(IGraphics& g)override{
     g.FillRoundRect(panel,mRECT,8);if(art.IsValid())g.DrawFittedBitmap(art,IRECT(mRECT.L+4,mRECT.T+3,mRECT.L+39,mRECT.B-3));
-    g.DrawText(IText(22,ink,displayFont?"DuckDisplay":"Roboto-Regular"),"Rubber Duck",IRECT(mRECT.L+40,mRECT.T,mRECT.R-1,mRECT.T+24));
+    g.DrawText(IText(22,ink,displayFont?"DuckDisplay":"DuckText"),"Rubber Duck",IRECT(mRECT.L+40,mRECT.T,mRECT.R-1,mRECT.T+24));
     label(g,IRECT(mRECT.L+40,mRECT.T+22,mRECT.R-1,mRECT.B),"COMPRESSOR  /  " PLUG_VERSION_STR,10,muted);
   }};
 inline void layout(MB4Dynamics& p,IGraphics* g){
   g->AttachPanelBackground(bg);g->LoadFont("Roboto-Regular",ROBOTO_FN);
+  if(!g->LoadFont("DuckText","Roboto",ETextStyle::Bold)&&!g->LoadFont("DuckText","Arial",ETextStyle::Bold))g->LoadFont("DuckText",ROBOTO_FN);
   const bool displayFont=g->LoadFont("DuckDisplay","Comic Sans MS",ETextStyle::Bold);
   const IBitmap art=g->LoadBitmap("duck.png",1,false,1);
   const IBitmap tiles=g->LoadBitmap("bath-tiles.png",1,false,1);
@@ -629,6 +724,7 @@ inline void layout(MB4Dynamics& p,IGraphics* g){
   g->AttachControl(new LearnStatus(IRECT(12,94,455,110),*d,p));
   g->AttachControl(new SideStatus(IRECT(460,94,725,110),*d));
   knob(IRECT(751,4,859,86),MasterMix,"MASTER MIX",accent);knob(IRECT(896,4,1004,86),Output,"OUTPUT GAIN",accent);
+  auto* presetList=new PresetList(p,*d);g->AttachControl(new PresetSelect(IRECT(751,89,890,109),*d,presetList));g->AttachControl(new PresetSave(IRECT(894,89,1004,109),p,*d));
   title(IRECT(12,111,220,127),"INPUT / FOAM + TRACE",12,ink);title(IRECT(220,111,455,127),"OUTPUT / WATER (pre gain)",12,outColor);title(IRECT(455,111,720,127),"SIDECHAIN (purple, inverted)",12,scColor);title(IRECT(720,111,1025,127),"Focus: drag Hz/dB | wheel Q | middle width",10,targetColor);
   d->graphControl=g->AttachControl(new Graph(IRECT(plotL,plotT,plotR,plotB),p,*d,art,soap));
   const char* fields[]={"Threshold","Ratio","Attack","Release","Knee","Makeup Gain","Range","Band Mix"};
@@ -649,6 +745,7 @@ inline void layout(MB4Dynamics& p,IGraphics* g){
       for(int k=0;k<4;++k){auto compact=style(c).WithLabelText(text(n==4?14:15).WithVAlign(EVAlign::Top)).WithValueText(text(n==4?15:16).WithVAlign(EVAlign::Bottom));attach(new PorcelainKnob(IRECT(x+k*cell,778,k==3?right:x+(k+1)*cell,842),extraParams[k],n==4&&k==2?"Sat.":extraLabels[k],compact,false));}
     }
   }
+  g->AttachControl(presetList);presetList->Hide(true);
   d->syncCount(p);
   g->SetDisplayTickFunc([d,&p,g,seen=WindowScalePreference::scale()]() mutable {const float chosen=WindowScalePreference::scale();if(chosen!=seen){seen=chosen;if(std::abs(g->GetDrawScale()-chosen)>.005f)g->Resize(PLUG_WIDTH,PLUG_HEIGHT,chosen,true);}d->pump(p);});
 }
