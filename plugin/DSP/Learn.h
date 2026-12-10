@@ -763,8 +763,10 @@ inline void coordinateGuidedExternal(Guess& core,Guess& extras,Instrument main,I
 // R057: share a single learned attenuation budget per external band.
 // This changes recommendations only; manual focus and glue remain unrestricted.
 inline void lightAutomaticFocus(FocusPlan& plan,Strength strength){
-  const double cap=std::array<double,5>{.5,1.,1.5,2.5,4.}[strengthRank(strength)];
-  for(auto& f:plan)if(f.hz>0.)f.depth=std::min(cap,.15*f.depth);
+  // R096: retain 75% of the original learned focus proposal. Its dynamic
+  // threshold and the shared external attenuation budget remain authoritative.
+  (void)strength;
+  for(auto& f:plan)if(f.hz>0.)f.depth=std::clamp(.75*f.depth,0.,maxFocusDepth);
 }
 // Fit the spectral trigger from simultaneous band activity, not the full-range
 // trigger or focus threshold. Allow for the narrower detector passband.

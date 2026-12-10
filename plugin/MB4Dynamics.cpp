@@ -75,6 +75,12 @@ int MB4Dynamics::UnserializeState(const IByteChunk& chunk,int startPos){
   if(end>=0){effectAudit.store(0);learner.cancel();restoredState.fetch_add(1,std::memory_order_release);}
   return end;
 }
+bool MB4Dynamics::selectEffectAudit(int mode){
+#if IPLUG_DSP
+  if(mode&&!auditOwner){try{auditOwner=std::make_unique<mb4::EffectAudit>();publishedAudit.store(auditOwner.get(),std::memory_order_release);}catch(...){effectAudit.store(0,std::memory_order_relaxed);return false;}}
+#endif
+  effectAudit.store(mode,std::memory_order_release);return true;
+}
 #if IPLUG_EDITOR
 void MB4Dynamics::OnIdle(){
   // VST3 main-thread idle timer is independent of window lifetime.
@@ -85,7 +91,7 @@ void MB4Dynamics::OnIdle(){
 #endif
   Plugin::OnIdle();
 }
-void MB4Dynamics::OnUIClose(){audition.store(-1);effectAudit.store(0);if(analysisDisplay)analysisDisplay->detach();Plugin::OnUIClose();}
+void MB4Dynamics::OnUIClose(){telemetry.setVisualsRequested(false);audition.store(-1);effectAudit.store(0);if(analysisDisplay){analysisDisplay->detach();telemetry.setAnalysisFramesRequested(analysisDisplay->token||analysisDisplay->reviewPending||(analysisDisplay->mask&&autoApplyLearn));}Plugin::OnUIClose();}
 #endif
 #if IPLUG_DSP
 void MB4Dynamics::syncLimiterLatency(){
@@ -94,7 +100,7 @@ void MB4Dynamics::syncLimiterLatency(){
   if(GetLatency()!=latency)SetLatency(latency);
   activePeakAlgorithm.store(mode,std::memory_order_release);
 }
-void MB4Dynamics::OnReset(){syncLimiterLatency();engine.reset(GetSampleRate());outputAudit.reset(GetSampleRate());analysisEngine.reset(GetSampleRate());analysisToken=0;telemetry.reset(GetSampleRate());learner.resetAudio();}
+void MB4Dynamics::OnReset(){syncLimiterLatency();engine.reset(GetSampleRate());activeAudit=publishedAudit.load(std::memory_order_acquire);if(activeAudit)activeAudit->reset(GetSampleRate());analysisEngine.reset(GetSampleRate());analysisToken=0;telemetry.reset(GetSampleRate());learner.resetAudio();}
 void MB4Dynamics::GetBusName(ERoute route,int bus,int,WDL_String& str) const{str.Set(route==ERoute::kOutput?"Output":bus==0?"Main Input":"Sidechain");}
 void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
   mb4::Settings p;for(int i=0;i<3;++i)p.cross[i]=GetParam(i)->Value();p.output=GetParam(Output)->Value();p.masterMix=GetParam(MasterMix)->Value()/100.;p.glueLink=GetParam(GlueLink)->Value()/100.;p.detectorHP=GetParam(DetectorHP)->Value();p.detectorLP=GetParam(DetectorLP)->Value();p.saturationCharacter=int(GetParam(SaturationStyle)->Value());p.saturationOversampling=int(GetParam(SaturationOS)->Value());p.peakProtection=int(GetParam(PeakProtection)->Value());p.peakAlgorithm=activePeakAlgorithm.load(std::memory_order_acquire);p.dynamicsResponse=int(GetParam(AppliedDynamics)->Value());p.sideDynamicsResponse=int(GetParam(AppliedSideDynamics)->Value());
@@ -104,11 +110,12 @@ void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
   }
   p.count=int(GetParam(BandCount)->Value());
   p.audition=audition.load(std::memory_order_relaxed);
-  if(engine.limiterAlgorithm()!=p.peakAlgorithm){outputAudit.reset(GetSampleRate());effectAudit.store(0,std::memory_order_relaxed);}
+  auto* auditEngine=publishedAudit.load(std::memory_order_acquire);
+  if(auditEngine!=activeAudit){activeAudit=auditEngine;if(activeAudit)activeAudit->reset(GetSampleRate());}
+  if(engine.limiterAlgorithm()!=p.peakAlgorithm){if(auditEngine)auditEngine->reset(GetSampleRate());effectAudit.store(0,std::memory_order_relaxed);}
   engine.set(p);
-  const int audit=(!GetRenderingOffline()&&p.audition<0)?effectAudit.load(std::memory_order_relaxed):0;
-  if(GetRenderingOffline())outputAudit.reset(GetSampleRate());
-  outputAudit.begin(audit,engine,p);
+  const int audit=(auditEngine&&!GetRenderingOffline()&&p.audition<0)?effectAudit.load(std::memory_order_acquire):0;
+  if(auditEngine){if(GetRenderingOffline())auditEngine->reset(GetSampleRate());auditEngine->begin(audit,engine,p);}
   const bool l=IsChannelConnected(ERoute::kInput,0),r=IsChannelConnected(ERoute::kInput,1),sl=IsChannelConnected(ERoute::kInput,2),sr=IsChannelConnected(ERoute::kInput,3);
   const bool ol=IsChannelConnected(ERoute::kOutput,0),orr=IsChannelConnected(ERoute::kOutput,1);
   const mb4::Channels raw{l,r,sl,sr,ol,orr};
@@ -127,18 +134,20 @@ void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
     learner.resetAudio();analysisToken=0;analysisRoute=route;analysisEpoch=epoch;analysisCount=learnSettings.count;analysisCross=learnSettings.cross;
   }
   const bool learning=playing&&learner.beginBlock(GetSampleRate(),learnSettings.cross,request.internal||layout.sideConnected(),request.token);
-  if(learning){if(analysisToken!=request.token){analysisEngine.reset(GetSampleRate());if(request.internal)learnProbe.reset(GetSampleRate());analysisToken=request.token;analysisRoute=route;analysisEpoch=epoch;analysisCount=learnSettings.count;analysisCross=learnSettings.cross;}analysisEngine.set(learnSettings);}
+  if(learning){if(analysisToken!=request.token){analysisEngine.reset(GetSampleRate());if(request.internal)learnProbe.reset(GetSampleRate());analysisToken=request.token;analysisRoute=route;analysisEpoch=epoch;analysisCount=learnSettings.count;analysisCross=learnSettings.cross;analysisEngine.set(learnSettings);}}
+  const bool show=telemetry.visualsRequested();
+  const bool capture=show||telemetry.analysisFramesRequested()||request.token;
   mb4::AnalysisSample analysis;
   for(int i=0;i<frames;++i){const auto x=layout.read(in,i);
     auto processed=engine.tick(x[0],x[1],x[2],x[3],layout.sideConnected());
-    auto y=layout.adapt(outputAudit.tick(audit,processed,x[0],x[1],x[2],x[3],layout.sideConnected()));
+    auto y=layout.adapt(auditEngine?auditEngine->tick(audit,processed,x[0],x[1],x[2],x[3],layout.sideConnected()):processed);
     if(learning&&learner.capturing()){analysisEngine.tick(x[0],x[1],request.internal?x[0]:x[2],request.internal?x[1]:x[3],request.internal||layout.sideConnected(),&analysis);if(request.internal){analysis.narrowMeasured=true;analysis.narrowPeak=learnProbe.tick(x[0],x[1],learnSettings.cross,learnSettings.count);analysis.narrowLower=learnProbe.lowerPeaks();}learner.push(analysis);}
     if(ol)out[0][i]=sample(y[0]);if(orr)out[1][i]=sample(y[1]);
-    if(playing){mb4::Quad gr{}, detector{},focus{},focusDetector{};for(int j=0;j<4;++j){gr[j]=engine.effectiveReduction(j);detector[j]=engine.detectorAmplitude(j);focus[j]=engine.focusReduction(j);focusDetector[j]=engine.focusDetector(j);}
-    const auto graph=layout.adapt(engine.compressionSignal());
-    telemetry.push(x[0],x[1],y[0],y[1],gr,x[2],x[3],mask,detector,focus,focusDetector,&graph);}
+    if(playing){mb4::Quad gr{}, detector{},focus{},focusDetector{};if(show)for(int j=0;j<4;++j){gr[j]=engine.effectiveReduction(j);detector[j]=engine.detectorAmplitude(j);focus[j]=engine.focusReduction(j);focusDetector[j]=engine.focusDetector(j);}
+    const auto graph=show?layout.adapt(engine.compressionSignal()):y;
+    telemetry.push(x[0],x[1],y[0],y[1],gr,x[2],x[3],mask,detector,focus,focusDetector,&graph,capture,show);}
   }
-  effectAuditMilliDb.store(audit?outputAudit.milliDb():-120000,std::memory_order_relaxed);
-  if(playing){telemetry.publishMakeup(engine.makeupGains());telemetry.publishGlue(engine.glueGains());telemetry.publishSpectral(engine.spectralGains());telemetry.publishInternalCenters(engine.internalCenters());}
+  effectAuditMilliDb.store(audit?auditEngine->milliDb():-120000,std::memory_order_relaxed);
+  if(playing&&show){telemetry.publishMakeup(engine.makeupGains());telemetry.publishGlue(engine.glueGains());telemetry.publishSpectral(engine.spectralGains());telemetry.publishInternalCenters(engine.internalCenters());}
 }
 #endif

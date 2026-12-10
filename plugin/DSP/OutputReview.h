@@ -10,6 +10,7 @@ struct ReviewCapture {
   double rate=0.; unsigned sequence=0,route=0,epoch=0;
   size_t oldest=0; unsigned revision=0;
   void clear(){samples.clear();rate=0.;sequence=0;oldest=0;++revision;}
+  void release(){clear();std::vector<std::array<float,4>>{}.swap(samples);}
   void append(const SpectrumFrame& f){
     if(!std::isfinite(f.rate)||f.rate<8000||f.rate>192000)return;
     if(f.rate!=rate||f.routeGeneration!=route||f.resetGeneration!=epoch||f.sequence!=sequence+1)clear();

@@ -73,6 +73,13 @@ int main(){try{
     std::cout<<"PASS SPSC "<<(delayedConsumer?"delayed consumer":"concurrent consumer")<<": "<<received<<" intact latest frames\n";
   }
   std::cout<<"PASS meter values, FFT frame queue saturation/recovery, concurrent transfer\n";
+  // Closed editor: retain activity meters without producing display frames.
+  t.reset(48000);
+  for(int i=0;i<FFTSize;++i)t.push(.25,-.5,.125,.25,{-3,-6,-9,-12},.75,-.5,3,{.1,.2,.3,.4},{-1,-2,-3,-4},{.2,.3,.4,.5},nullptr,false,false);
+  t.meters(m);near(m[0],.25,0,"hidden main activity");near(m[8],.75,0,"hidden aux activity");near(m[4],0,0,"hidden visual gain meter");near(m[10],0,0,"hidden visual detector meter");check(!t.popLatest(frame),"closed editor no visual frames");
+  for(int i=0;i<FFTSize;++i)t.push(.125,-.25,.125,.25,{-3,-6,-9,-12},.5,-.25,3,{.1,.2,.3,.4});
+  check(t.popLatest(frame),"reopened editor frame resumes");near(frame.l[0],.125,0,"no stale partial visual frame");t.meters(m);near(m[4],3,0,"reopened editor visual meters resume");
+  std::cout<<"PASS R096 hidden meter/visual demand and capture restart\n";
   // Independent raw main / auxiliary spectra, source-specific detector and output gain.
   for(double rate:{44100.,48000.,96000.,192000.}){
     auto teleStorage=std::make_unique<Telemetry>();auto& tele=*teleStorage;tele.reset(rate);auto fftStorage=std::make_unique<Spectrum>();auto& fft=*fftStorage;auto frameStorage=std::make_unique<SpectrumFrame>();auto& frame=*frameStorage;MeterValues m{};

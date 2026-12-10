@@ -16,13 +16,11 @@ inline double spectralResponse(double f,double center,double cut,double rate,boo
   return internal?10.*std::log10((u*u+a*a)/(u*u+1.)):10.*std::log10((u*u+a)/(u*u+1./a));
 }
 struct SpectralCell {
-  double hz=0, center=0, sine=0,cosine=0, alpha=0, peak=0,power=0,level=0, reduction=0, applied=0, peakDecay=0;
+  double hz=0, center=0, sine=0,cosine=0, alpha=0, level=0, reduction=0, applied=0, peakDecay=0;
   Coeff detectorCoeff{},eq{};
   double recoveryHistory=0.,audioGain=1.,targetGain=1.;
-  std::array<std::array<Biquad,2>,2> detector{};
   std::array<Biquad,2> audio{};
   std::array<FocusFilter,2> externalAudio{};double externalG=0.;
-  std::array<std::array<Biquad,2>,2> mainDetector{};double mainPeak=0.;
   int owner=0;bool detect=false;
   void configure(double f,double sr,bool internal){
     hz=center=f;const double w=2.*pi*f/sr;sine=std::sin(w);cosine=std::cos(w);externalG=std::tan(w*.5);
@@ -88,6 +86,83 @@ public:
 template<bool Internal> class SpectralBankImpl {
   static constexpr int cellCount=Internal?spectralCells:(spectralCells+3)/4;
   std::array<SpectralCell,cellCount> cells{};
+  struct DetectorLanes {
+    std::array<double,cellCount> b0{},a1{},a2{},held{},energy{},decay{};
+    struct Channel { std::array<double,cellCount> z1{},z2{},w1{},w2{}; };
+    std::array<Channel,2> ch{};
+    // Every detector uses the same two cascaded bandpasses (b1=0, b2=-b0).
+    void configure(int i,const Coeff& c,double d){b0[i]=c.b0;a1[i]=c.a1;a2[i]=c.a2;decay[i]=d;}
+    void clearEnvelope(int i){held[i]=energy[i]=0.;}
+    void clear(int i){for(auto& c:ch)c.z1[i]=c.z2[i]=c.w1[i]=c.w2[i]=0.;clearEnvelope(i);}
+#if defined(MB4_DETECTOR_AVX)
+    bool wide=false;
+    static MB4_AVX_INLINE __m256d cleanWide(__m256d v,__m256d sign,__m256d eps){return _mm256_andnot_pd(_mm256_cmp_pd(_mm256_andnot_pd(sign,v),eps,_CMP_LT_OQ),v);}
+    static MB4_AVX_INLINE __m256d tickWide(Channel& c,int i,__m256d x,__m256d B0,__m256d A1,__m256d A2,__m256d sign,__m256d zero,__m256d eps){
+      const auto d=_mm256_mul_pd(B0,x),y=_mm256_add_pd(d,_mm256_loadu_pd(&c.z1[i]));
+      const auto z1=_mm256_add_pd(_mm256_sub_pd(zero,_mm256_mul_pd(A1,y)),_mm256_loadu_pd(&c.z2[i])),z2=_mm256_sub_pd(_mm256_xor_pd(sign,d),_mm256_mul_pd(A2,y));
+      const auto e=_mm256_mul_pd(B0,y),o=_mm256_add_pd(e,_mm256_loadu_pd(&c.w1[i]));
+      const auto w1=_mm256_add_pd(_mm256_sub_pd(zero,_mm256_mul_pd(A1,o)),_mm256_loadu_pd(&c.w2[i])),w2=_mm256_sub_pd(_mm256_xor_pd(sign,e),_mm256_mul_pd(A2,o));
+      _mm256_storeu_pd(&c.z1[i],cleanWide(z1,sign,eps));_mm256_storeu_pd(&c.z2[i],cleanWide(z2,sign,eps));_mm256_storeu_pd(&c.w1[i],cleanWide(w1,sign,eps));_mm256_storeu_pd(&c.w2[i],cleanWide(w2,sign,eps));return o;
+    }
+    template<bool TrackPower> MB4_AVX_FUNCTION int processWide(int i,int end,double l,double r,double pole){
+      const auto vx=_mm256_set1_pd(l),vy=_mm256_set1_pd(r),eps=_mm256_set1_pd(1e-25),sign=_mm256_set1_pd(-0.),zero=_mm256_setzero_pd(),p=_mm256_set1_pd(pole);
+      for(;i+3<end;i+=4){const auto B0=_mm256_loadu_pd(&b0[i]),A1=_mm256_loadu_pd(&a1[i]),A2=_mm256_loadu_pd(&a2[i]);
+        const auto left=tickWide(ch[0],i,vx,B0,A1,A2,sign,zero,eps),right=tickWide(ch[1],i,vy,B0,A1,A2,sign,zero,eps);
+        const auto peak=_mm256_max_pd(_mm256_andnot_pd(sign,left),_mm256_andnot_pd(sign,right));
+        _mm256_storeu_pd(&held[i],_mm256_max_pd(_mm256_mul_pd(_mm256_loadu_pd(&held[i]),_mm256_loadu_pd(&decay[i])),peak));
+        if constexpr(TrackPower){const auto power=_mm256_mul_pd(peak,peak);_mm256_storeu_pd(&energy[i],_mm256_add_pd(power,_mm256_mul_pd(p,_mm256_sub_pd(_mm256_loadu_pd(&energy[i]),power))));}
+      }
+      _mm256_zeroupper();return i;
+    }
+#endif
+    // Fuse both channels and their envelopes into one pass. Load each
+    // coefficient only once; do not spill detector output to a scratch array.
+    // Exact transposed-biquad recurrence, full sample rate, unchanged poles.
+    template<bool TrackPower> void process(int first,int end,double l,double r,double pole){int i=first;
+#if defined(MB4_DETECTOR_AVX)
+      if(wide&&end-first>=4)i=processWide<TrackPower>(first,end,l,r,pole);
+#endif
+#if defined(MB4_DETECTOR_SSE2)
+      const auto vx=_mm_set1_pd(l),vy=_mm_set1_pd(r),eps=_mm_set1_pd(1e-25),sign=_mm_set1_pd(-0.),zero=_mm_setzero_pd(),p=_mm_set1_pd(pole);
+      auto clean=[&](__m128d v){return _mm_andnot_pd(_mm_cmplt_pd(_mm_andnot_pd(sign,v),eps),v);};
+      for(;i+1<end;i+=2){
+        const auto B0=_mm_loadu_pd(&b0[i]),A1=_mm_loadu_pd(&a1[i]),A2=_mm_loadu_pd(&a2[i]);
+        auto tick=[&](Channel& c,__m128d x){const auto d=_mm_mul_pd(B0,x),y=_mm_add_pd(d,_mm_loadu_pd(&c.z1[i]));
+          const auto z1=_mm_add_pd(_mm_sub_pd(zero,_mm_mul_pd(A1,y)),_mm_loadu_pd(&c.z2[i])),z2=_mm_sub_pd(_mm_xor_pd(sign,d),_mm_mul_pd(A2,y));
+          const auto e=_mm_mul_pd(B0,y),o=_mm_add_pd(e,_mm_loadu_pd(&c.w1[i]));
+          const auto w1=_mm_add_pd(_mm_sub_pd(zero,_mm_mul_pd(A1,o)),_mm_loadu_pd(&c.w2[i])),w2=_mm_sub_pd(_mm_xor_pd(sign,e),_mm_mul_pd(A2,o));
+          _mm_storeu_pd(&c.z1[i],clean(z1));_mm_storeu_pd(&c.z2[i],clean(z2));_mm_storeu_pd(&c.w1[i],clean(w1));_mm_storeu_pd(&c.w2[i],clean(w2));return o;};
+        const auto left=tick(ch[0],vx),right=tick(ch[1],vy),peak=_mm_max_pd(_mm_andnot_pd(sign,left),_mm_andnot_pd(sign,right));
+        _mm_storeu_pd(&held[i],_mm_max_pd(_mm_mul_pd(_mm_loadu_pd(&held[i]),_mm_loadu_pd(&decay[i])),peak));
+        if constexpr(TrackPower){const auto power=_mm_mul_pd(peak,peak);_mm_storeu_pd(&energy[i],_mm_add_pd(power,_mm_mul_pd(p,_mm_sub_pd(_mm_loadu_pd(&energy[i]),power))));}
+      }
+#elif defined(MB4_DETECTOR_NEON)
+      const auto vx=vdupq_n_f64(l),vy=vdupq_n_f64(r),eps=vdupq_n_f64(1e-25),zero=vdupq_n_f64(0.),p=vdupq_n_f64(pole);
+      auto clean=[&](float64x2_t v){return vbslq_f64(vcltq_f64(vabsq_f64(v),eps),zero,v);};
+      for(;i+1<end;i+=2){
+        const auto B0=vld1q_f64(&b0[i]),A1=vld1q_f64(&a1[i]),A2=vld1q_f64(&a2[i]);
+        auto tick=[&](Channel& c,float64x2_t x){const auto d=vmulq_f64(B0,x),y=vaddq_f64(d,vld1q_f64(&c.z1[i]));
+          const auto z1=vaddq_f64(vsubq_f64(zero,vmulq_f64(A1,y)),vld1q_f64(&c.z2[i])),z2=vsubq_f64(vnegq_f64(d),vmulq_f64(A2,y));
+          const auto e=vmulq_f64(B0,y),o=vaddq_f64(e,vld1q_f64(&c.w1[i]));
+          const auto w1=vaddq_f64(vsubq_f64(zero,vmulq_f64(A1,o)),vld1q_f64(&c.w2[i])),w2=vsubq_f64(vnegq_f64(e),vmulq_f64(A2,o));
+          vst1q_f64(&c.z1[i],clean(z1));vst1q_f64(&c.z2[i],clean(z2));vst1q_f64(&c.w1[i],clean(w1));vst1q_f64(&c.w2[i],clean(w2));return o;};
+        const auto left=tick(ch[0],vx),right=tick(ch[1],vy),peak=vmaxq_f64(vabsq_f64(left),vabsq_f64(right));
+        vst1q_f64(&held[i],vmaxq_f64(vmulq_f64(vld1q_f64(&held[i]),vld1q_f64(&decay[i])),peak));
+        if constexpr(TrackPower){const auto power=vmulq_f64(peak,peak);vst1q_f64(&energy[i],vaddq_f64(power,vmulq_f64(p,vsubq_f64(vld1q_f64(&energy[i]),power))));}
+      }
+#endif
+      for(;i<end;++i){auto tick=[&](Channel& c,double x){const double d=b0[i]*x,y=d+c.z1[i],z1=(0.-a1[i]*y)+c.z2[i],z2=-d-a2[i]*y,e=b0[i]*y,o=e+c.w1[i],w1=(0.-a1[i]*o)+c.w2[i],w2=-e-a2[i]*o;
+          c.z1[i]=std::abs(z1)<1e-25?0.:z1;c.z2[i]=std::abs(z2)<1e-25?0.:z2;c.w1[i]=std::abs(w1)<1e-25?0.:w1;c.w2[i]=std::abs(w2)<1e-25?0.:w2;return o;};
+        const double left=tick(ch[0],l),right=tick(ch[1],r),peak=std::max(std::abs(left),std::abs(right));held[i]=std::max(held[i]*decay[i],peak);if constexpr(TrackPower){const double power=peak*peak;energy[i]=power+pole*(energy[i]-power);}}
+    }
+  };
+  struct NoMainLanes {};
+  DetectorLanes triggerLanes{};
+  std::conditional_t<Internal,NoMainLanes,DetectorLanes> mainLanes{};
+  std::array<int,cellCount> detectFirst{},detectEnd{};int detectSpans=0;
+  std::array<bool,cellCount> audioWasRunning{};
+  std::array<int,cellCount> audioCells{};int audioCount=0;
+  double centerPole=0.;
   double rate=48000, powerPole=0,gainSmooth=0;int phase=0,valid=0;bool running=false;
   std::array<double,3> lastCross{};int lastCount=0;std::array<bool,4> active{};
   int hop=16;
@@ -96,7 +171,7 @@ template<bool Internal> class SpectralBankImpl {
   // between distinct notes/partials), then stabilize only its local notch.
   struct Motion { double center=0.,average=0.,travel=0.,mix=0.,targetMix=0.,gainDb=0.,targetDb=0.,history=0.; double a1=1.,a2=0.,a3=0.,k=0.,flat=0.; std::array<std::array<FocusFilter,3>,2> filter{}; };
   static constexpr int motionTracks=8;
-  std::array<std::array<Motion,motionTracks>,4> motion{}; double motionAverage=0.,motionTravel=0.,motionBlend=0.,motionDepth=0.;
+  std::array<std::array<Motion,Internal?motionTracks:1>,4> motion{}; double motionAverage=0.,motionTravel=0.,motionBlend=0.,motionDepth=0.;
 
   // Bound the cascade at every frequency using the monotonic skirts of
   // each fixed-bandwidth notch. Subintervals are defined by actual centres;
@@ -107,12 +182,26 @@ template<bool Internal> class SpectralBankImpl {
     if(sum<=range||!n)return 1.;if(range<=0.)return 0.;
     // A fixed-Q notch's loss/dB is greatest as attenuation approaches zero.
     // Bound each filter's loss for any smaller gain using this derivative.
-    std::array<double,cellCount> coss{},alpha{},prevUpper{},a{};
-    for(int j=0;j<n;++j){const double w=2.*pi*centers[ids[j]]/rate;coss[j]=std::cos(w);alpha[j]=std::sin(w)/(2.*(Internal?internalPeakQ:6.5));if constexpr(!Internal)a[j]=amp(cells[ids[j]].reduction);}
+    std::array<double,cellCount> coss{},alpha{},prevUpper{},a{},depth{},sines{};
+    for(int j=0;j<n;++j){const auto& c=cells[ids[j]];const double w=2.*pi*centers[ids[j]]/rate;coss[j]=std::cos(w);sines[j]=std::sin(w);alpha[j]=sines[j]/(2.*(Internal?internalPeakQ:6.5));depth[j]=-c.reduction;if constexpr(!Internal)a[j]=amp(c.reduction);}
     double maximumUpper=0.;
-    for(int k=0;k<2*n-1;++k){const double f=k%2?std::sqrt(centers[ids[k/2]]*centers[ids[k/2+1]]):centers[ids[k/2]];
-      const double w=2.*pi*f/rate,si=std::sin(w),co=std::cos(w);double upper=0.;
-      for(int j=0;j<n;++j){const auto& c=cells[ids[j]];const double u=(co-coss[j])/(alpha[j]*si);
+    for(int k=0;k<2*n-1;++k){
+      const double f=k%2?std::sqrt(centers[ids[k/2]]*centers[ids[k/2+1]]):centers[ids[k/2]];
+      const double w=2.*pi*f/rate,si=k%2?std::sin(w):sines[k/2],co=k%2?std::cos(w):coss[k/2];double upper=0.;int j=0;
+      // Independent filter bounds are evaluated in SIMD pairs; accumulate in
+      // the original frequency order to retain the exact scalar summation.
+#if defined(MB4_DETECTOR_SSE2)
+      if constexpr(Internal){const auto vs=_mm_set1_pd(si),vc=_mm_set1_pd(co),one=_mm_set1_pd(1.);
+        for(;j+1<n;j+=2){const auto u=_mm_div_pd(_mm_sub_pd(vc,_mm_loadu_pd(&coss[j])),_mm_mul_pd(_mm_loadu_pd(&alpha[j]),vs));
+          const auto bound=_mm_mul_pd(_mm_loadu_pd(&depth[j]),_mm_div_pd(one,_mm_add_pd(one,_mm_mul_pd(u,u))));
+          const auto v=k?_mm_max_pd(_mm_loadu_pd(&prevUpper[j]),bound):bound;double pair[2];_mm_storeu_pd(pair,v);upper+=pair[0];upper+=pair[1];_mm_storeu_pd(&prevUpper[j],bound);}}
+#elif defined(MB4_DETECTOR_NEON)
+      if constexpr(Internal){const auto vs=vdupq_n_f64(si),vc=vdupq_n_f64(co),one=vdupq_n_f64(1.);
+        for(;j+1<n;j+=2){const auto u=vdivq_f64(vsubq_f64(vc,vld1q_f64(&coss[j])),vmulq_f64(vld1q_f64(&alpha[j]),vs));
+          const auto bound=vmulq_f64(vld1q_f64(&depth[j]),vdivq_f64(one,vaddq_f64(one,vmulq_f64(u,u))));
+          const auto v=k?vmaxq_f64(vld1q_f64(&prevUpper[j]),bound):bound;upper+=vgetq_lane_f64(v,0);upper+=vgetq_lane_f64(v,1);vst1q_f64(&prevUpper[j],bound);}}
+#endif
+      for(;j<n;++j){const double u=(co-coss[j])/(alpha[j]*si);
         const double u2=u*u;
         double slope=1./(1.+u2);
         if constexpr(!Internal){
@@ -120,7 +209,7 @@ template<bool Internal> class SpectralBankImpl {
           // of the depth interval; it is monotonic for fixed frequency.
           slope=std::max(slope,.5*(a[j]/(u2+a[j])+1./(1.+a[j]*u2)));
         }
-        const double bound=-c.reduction*slope;
+        const double bound=depth[j]*slope;
         upper+=k?std::max(prevUpper[j],bound):bound;prevUpper[j]=bound;}
       maximumUpper=std::max(maximumUpper,upper);
     }
@@ -128,21 +217,25 @@ template<bool Internal> class SpectralBankImpl {
   }
   static double smoothstep(double v){v=std::clamp(v,0.,1.);return v*v*(3.-2.*v);}
 public:
-  void reset(double sr){rate=sr;hop=Internal?std::max(16,int(sr*.001)):16;phase=0;running=false;valid=0;lastCount=0;active={};powerPole=pole(10.,sr);gainSmooth=pole(Internal?3.:20.,sr);motion={};motionAverage=pole(180.,sr/hop);motionTravel=pole(100.,sr/hop);motionBlend=pole(120.,sr);motionDepth=pole(100.,sr/hop);for(auto& cell:cells)cell={};for(int i=0;i<cellCount;++i){const double f=spectralHz(i*(Internal?1:4));if(f>=sr*.45)break;cells[i].configure(f,sr,Internal);++valid;}}
+  void reset(double sr){rate=sr;hop=Internal?std::max(16,int(sr*.001)):16;phase=0;running=false;valid=0;lastCount=0;active={};triggerLanes={};mainLanes={};
+#if defined(MB4_DETECTOR_AVX)
+    triggerLanes.wide=detectorAVXAvailable();if constexpr(!Internal)mainLanes.wide=triggerLanes.wide;
+#endif
+    detectSpans=0;audioCount=0;audioWasRunning={};centerPole=std::exp(-double(hop)/(rate*.012));powerPole=pole(10.,sr);gainSmooth=pole(Internal?3.:20.,sr);motion={};motionAverage=pole(180.,sr/hop);motionTravel=pole(100.,sr/hop);motionBlend=pole(120.,sr);motionDepth=pole(100.,sr/hop);for(auto& cell:cells)cell={};for(int i=0;i<cellCount;++i){const double f=spectralHz(i*(Internal?1:4));if(f>=sr*.45)break;cells[i].configure(f,sr,Internal);triggerLanes.configure(i,cells[i].detectorCoeff,cells[i].peakDecay);if constexpr(!Internal)mainLanes.configure(i,cells[i].detectorCoeff,cells[i].peakDecay);++valid;}}
   // A mode transition gets its own new gain path. Keep valid detector
   // history for neighbouring bands, but never carry obsolete cuts into it.
   void clearBandReduction(int band){motion[band]={};for(int i=0;i<valid;++i){auto& c=cells[i];if(c.owner!=band)continue;c.audio={};c.externalAudio={};c.reduction=c.applied=c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;if constexpr(!Internal)c.eq={};}}
   void clearResponseHistory(){for(int i=0;i<valid;++i)cells[i].recoveryHistory=0.;}
-  void clearSide(){for(int i=0;i<valid;++i){auto& c=cells[i];c.detector={};c.peak=c.power=c.level=c.recoveryHistory=0.;}}
+  void clearSide(){for(int i=0;i<valid;++i){auto& c=cells[i];triggerLanes.clear(i);if constexpr(!Internal)mainLanes.clear(i);c.level=c.recoveryHistory=0.;}}
   // Process each owning band before wet/dry mixing. The dry path stays exact.
   // Each cell uses its owner's ordinary threshold, ratio, knee and time constants.
   // A relative floor rejects off-frequency detector leakage without normalising
   // away the actual sidechain amplitude. Multiple simultaneous peaks are allowed.
   bool tick(std::array<std::array<double,2>,4>& wet,const Settings& p,const std::array<double,3>& cross,
             const std::array<BandState,4>& state,double sl,double sr,bool sc,double master,Quad& effective,double mainL=0.,double mainR=0.){
-    bool enabled=false;for(int b=0;b<4;++b){active[b]=b<p.count&&spectralActive(p.band[b])&&(Internal?p.band[b].source==InternalBand:p.band[b].source>=ExternalBand);if constexpr(Internal)active[b]=active[b]&&p.band[b].ratio>1.&&p.band[b].range>0.;enabled|=active[b];}
+    bool enabled=false;for(int b=0;b<4;++b){active[b]=b<p.count&&spectralActive(p.band[b])&&(Internal?p.band[b].source==InternalBand:p.band[b].source>=ExternalBand);if constexpr(Internal)active[b]=active[b]&&p.band[b].ratio>1.&&p.band[b].range>0.;enabled|=active[b]&&(Internal||(sc&&p.band[b].ratio>1.&&p.band[b].range>0.));}
     if(!enabled&&!running)return false;
-    if(!running){phase=0;running=true;lastCount=0;}
+    if(!running){phase=0;running=true;lastCount=0;audioCount=0;}
     // Crossovers are already smoothed by EngineCore. Map at control rate,
     // not on every sample. Clear old owners to prevent stale filter histories.
     if(!phase&&(lastCount!=p.count||lastCross!=cross)){
@@ -150,59 +243,54 @@ public:
       for(int i=0;i<valid;++i){auto& c=cells[i];const int owner=bandAt(c.hz,cross,p.count);
         if(owner!=c.owner){motion[c.owner]={};motion[owner]={};c.audio={};c.externalAudio={};c.reduction=c.applied=c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;c.eq={};c.owner=owner;}}
     }
-    if constexpr(Internal)if(!phase){for(int i=0;i<valid;++i){auto& c=cells[i];
+    if constexpr(Internal)if(!phase){detectSpans=0;for(int i=0;i<valid;++i){auto& c=cells[i];
       const bool needed=active[c.owner]||active[cells[std::max(0,i-6)].owner]||active[cells[std::min(valid-1,i+6)].owner];
-      if(c.detect&&!needed){c.detector={};c.peak=c.power=c.level=0.;}c.detect=needed;}}
-    for(int i=0;i<valid;++i){auto& c=cells[i];
-      if constexpr(Internal)if(!c.detect)continue;
-      if(!enabled){c.peak=c.power=c.level=c.mainPeak=0.;c.mainDetector={};continue;}
-      if constexpr(!Internal){double m[2]={mainL,mainR};for(int ch=0;ch<2;++ch)for(auto& f:c.mainDetector[ch])m[ch]=f.tick(m[ch],c.detectorCoeff);c.mainPeak=std::max(c.mainPeak*c.peakDecay,std::max(std::abs(m[0]),std::abs(m[1])));}
-      double v[2]={sc?sl:0.,sc?sr:0.};
-      for(int ch=0;ch<2;++ch)for(auto& f:c.detector[ch])v[ch]=f.tick(v[ch],c.detectorCoeff);
-      const double peak=std::max(std::abs(v[0]),std::abs(v[1])),power=peak*peak;
-      c.power=power+powerPole*(c.power-power);c.peak=std::max(c.peak*c.peakDecay,peak);
-    }
+      if(c.detect&&!needed){triggerLanes.clear(i);c.level=0.;}c.detect=needed;
+      if(needed){if(i==0||!cells[i-1].detect){detectFirst[detectSpans]=i;detectEnd[detectSpans++]=i+1;}else detectEnd[detectSpans-1]=i+1;}}}
+    if(enabled){
+      if constexpr(Internal){for(int k=0;k<detectSpans;++k){triggerLanes.template process<true>(detectFirst[k],detectEnd[k],sc?sl:0.,sc?sr:0.,powerPole);}}
+      else {triggerLanes.template process<true>(0,valid,sc?sl:0.,sc?sr:0.,powerPole);mainLanes.template process<false>(0,valid,mainL,mainR,powerPole);}
+    }else if(Internal||!phase)for(int i=0;i<valid;++i){auto& c=cells[i];if constexpr(Internal)if(!c.detect)continue;triggerLanes.clearEnvelope(i);c.level=0.;if constexpr(!Internal){triggerLanes.clear(i);mainLanes.clear(i);}}
     if(++phase>=hop){phase=0;
-      for(int i=0;i<valid;++i){auto& c=cells[i];c.level=p.band[c.owner].rms?std::sqrt(std::max(0.,c.power)):c.peak;}
+      for(int i=0;i<valid;++i){auto& c=cells[i];c.level=p.band[c.owner].rms?std::sqrt(std::max(0.,triggerLanes.energy[i])):triggerLanes.held[i];}
       bool tail=false;
-      Quad mainTop{};if constexpr(!Internal)for(int i=0;i<valid;++i)mainTop[cells[i].owner]=std::max(mainTop[cells[i].owner],cells[i].mainPeak);
+      Quad mainTop{};if constexpr(!Internal)for(int i=0;i<valid;++i)mainTop[cells[i].owner]=std::max(mainTop[cells[i].owner],mainLanes.held[i]);
       std::array<double,cellCount> centers{},peakHz{},peakTarget{},peakAmplitude{};
+      Quad releaseHop{};for(int b=0;b<4;++b)releaseHop[b]=std::pow(state[b].release,hop);
       for(int i=0;i<valid;++i){auto& c=cells[i];const auto& b=p.band[c.owner];const auto& s=state[c.owner];
         centers[i]=c.center;double target=0.;if(sc&&active[c.owner]&&c.level>1e-10){
-          // Reject sidelobes against nearby cells even across band boundaries.
-          double strongest=c.level;
-          for(int j=std::max(0,i-(Internal?6:5));j<=std::min(valid-1,i+(Internal?6:5));++j)strongest=std::max(strongest,cells[j].level);
-          const double relative=db(c.level/strongest);
-          // Internal narrows leakage rejection; external is unchanged.
-          const double weight=Internal?smoothstep((relative+8.)/6.):smoothstep((relative+19.)/11.);
-          target=curve(db(c.level),b.threshold,std::max(1.,b.ratio),b.knee,b.range)*weight;
-          if constexpr(!Internal){const double gate=std::max(amp(-85.),mainTop[c.owner]*.003);target*=smoothstep((c.mainPeak/gate-1.)/3.);}
+          auto weightAt=[&](){
+            double strongest=c.level;
+            for(int j=std::max(0,i-(Internal?6:5));j<=std::min(valid-1,i+(Internal?6:5));++j)strongest=std::max(strongest,cells[j].level);
+            const double relative=db(c.level/strongest);
+            return Internal?smoothstep((relative+8.)/6.):smoothstep((relative+19.)/11.);
+          };
           if constexpr(Internal){
-            // Only local maxima get a cut; neighbouring detector bins are
-            // evidence of the same peak, not extra compression targets.
             const double left=i?cells[i-1].level:0.,right=i+1<valid?cells[i+1].level:0.;
             const auto local=internalLocalPeak(c.level,left,right,i&&i+1<valid);
-            if(local.amplitude==0.)target=0.;
-            else {
-              // Quadratic fit of reciprocal detector amplitude in log-frequency gives a centre
-              // between fixed detector bins without another FFT or buffer.
+            if(local.amplitude!=0.){
+              const double weight=weightAt();
               const double offset=local.offset;
               const double desired=std::min(rate*.449999,c.hz*std::exp2(offset*.0625));
-              const double t=std::exp(-double(hop)/(rate*.012));
+              const double t=centerPole;
               centers[i]=c.reduction==0.?desired:desired+t*(c.center-desired);
               const double level=db(local.amplitude);
               target=(p.dynamicsResponse==MuResponse?muCurve(level,b.threshold,std::max(1.,b.ratio),b.knee,b.range):curve(level,b.threshold,std::max(1.,b.ratio),b.knee,b.range))*weight;
               if(weight>.75&&target<-.1){peakAmplitude[i]=local.amplitude;peakHz[i]=desired;peakTarget[i]=target;}
             }
+          }else{
+            const double weight=weightAt();
+            target=curve(db(c.level),b.threshold,std::max(1.,b.ratio),b.knee,b.range)*weight;
+            const double gate=std::max(amp(-85.),mainTop[c.owner]*.003);target*=smoothstep((mainLanes.held[i]/gate-1.)/3.);
           }
         }
         if constexpr(Internal){
           // Spend broadband reduction first; the local peak only adds the residual.
           if(active[c.owner]){if(glueBudget(b)>0.)target=std::min(0.,target-s.reduction);c.reduction=p.dynamicsResponse==StandardResponse?s.peakRecovery.step(target,c.reduction,s.peakAttack,c.recoveryHistory):s.internalPeakModel.step(target,c.reduction,c.recoveryHistory);}
-          else {c.recoveryHistory=0.;c.reduction=target+std::pow(s.release,hop)*(c.reduction-target);}
+          else {c.recoveryHistory=0.;c.reduction=target+releaseHop[c.owner]*(c.reduction-target);}
         }else {
           if(active[c.owner]&&sc)c.reduction=s.externalPeak.step(target,c.reduction,c.recoveryHistory);
-          else {c.recoveryHistory=0.;c.reduction=target+std::pow(s.release,hop)*(c.reduction-target);}
+          else {c.recoveryHistory=0.;c.reduction=target+releaseHop[c.owner]*(c.reduction-target);}
         }
         if(std::abs(c.reduction)<.0001)c.reduction=0.;
       }
@@ -236,32 +324,40 @@ public:
       Quad scales{1.,1.,1.,1.};
       if constexpr(Internal)for(int b=0;b<p.count;++b)scales[b]=capBand(b,std::max(0.,p.band[b].range-std::max(glueBudget(p.band[b]),p.band[b].source==InternalBand&&p.band[b].spectral?-state[b].reduction:0.)),centers);
       else for(int b=0;b<p.count;++b)scales[b]=capBand(b,std::max(0.,p.band[b].range),centers);
+      audioCount=0;
       for(int i=0;i<valid;++i){auto& c=cells[i];
         // Per-band wet/dry mix and solo/bypass are applied by EngineCore.
-        c.updateEQ(c.reduction*scales[c.owner],Internal,centers[i],rate);tail|=std::abs(c.applied)>.0005||std::abs(c.audioGain-1.)>1e-6;
+        c.updateEQ(c.reduction*scales[c.owner],Internal,centers[i],rate);
+        const bool audible=std::abs(c.applied)>.0005||std::abs(c.audioGain-1.)>1e-6;
+        tail|=audible;
+        // Only cells with an active cut or its exact existing release tail
+        // need to enter the sample-rate audio loop. Detector lanes are unchanged.
+        if(audible)audioCells[audioCount++]=i;
+        else if(audioWasRunning[i]){c.audio={};c.externalAudio={};c.audioGain=1.;audioWasRunning[i]=false;}
       }
-      if(!enabled&&!tail){for(int i=0;i<valid;++i){auto& c=cells[i];c.audio={};c.externalAudio={};c.detector={};c.reduction=c.applied=c.peak=c.power=c.level=0.;c.eq={};c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;}running=false;return false;}
+      if(!enabled&&!tail){for(int i=0;i<valid;++i){auto& c=cells[i];c.audio={};c.externalAudio={};triggerLanes.clear(i);audioWasRunning[i]=false;c.reduction=c.applied=c.level=0.;c.eq={};c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;}running=false;return false;}
     }
     const auto before=wet;
     Quad deepest{};Quad deepestGain{1.,1.,1.,1.};
-    for(int i=0;i<valid;++i){auto& c=cells[i];
+    for(int k=0;k<audioCount;++k){const int i=audioCells[k];auto& c=cells[i];
       if constexpr(Internal){
         if(std::abs(c.applied)>.0005||std::abs(c.audioGain-1.)>1e-6){
-          c.audioGain=c.targetGain+gainSmooth*(c.audioGain-c.targetGain);
+          audioWasRunning[i]=true;c.audioGain=c.targetGain+gainSmooth*(c.audioGain-c.targetGain);
           for(int ch=0;ch<2;++ch){auto& x=wet[c.owner][ch];x+=(c.audioGain-1.)*c.audio[ch].tick(x,c.eq);}
           deepestGain[c.owner]=std::min(deepestGain[c.owner],c.audioGain);
-        }else {c.audio={};c.externalAudio={};c.audioGain=1.;}
+        }else if(audioWasRunning[i]){c.audio={};c.externalAudio={};c.audioGain=1.;audioWasRunning[i]=false;}
       }else if(std::abs(c.applied)>.0005||std::abs(c.audioGain-1.)>1e-6){
-        c.audioGain=c.targetGain+gainSmooth*(c.audioGain-c.targetGain);
+        audioWasRunning[i]=true;c.audioGain=c.targetGain+gainSmooth*(c.audioGain-c.targetGain);
         const double g=c.externalG,k=1./(6.5*std::sqrt(std::max(1e-12,c.audioGain)));
         const double a1=1./(1.+g*(g+k)),a2=g*a1,a3=g*a2;
         for(int ch=0;ch<2;++ch){auto& x=wet[c.owner][ch];x+=(c.audioGain-1.)*c.externalAudio[ch].tick(x,a1,a2,a3,k);}
         deepestGain[c.owner]=std::min(deepestGain[c.owner],c.audioGain);
-      }else {c.externalAudio={};c.audioGain=1.;}
+      }else if(audioWasRunning[i]){c.externalAudio={};c.audioGain=1.;audioWasRunning[i]=false;}
     }
     for(int b=0;b<p.count;++b)deepest[b]=db(deepestGain[b]);
     if constexpr(Internal)for(int b=0;b<p.count;++b){const auto& st=state[b];
       for(auto& m:motion[b]){
+        if(m.mix==0.&&m.targetMix==0.&&m.targetDb==0.&&m.gainDb==0.&&m.history==0.)continue;
         m.mix=m.targetMix+motionBlend*(m.mix-m.targetMix);
         m.gainDb=st.recovery.step(m.targetDb,m.gainDb,st.attack,m.history);
         if(m.mix<1e-8)m.mix=0.;

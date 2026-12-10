@@ -34,6 +34,8 @@ public:
   std::atomic<unsigned> restoredState{0};
   std::atomic<int> audition{-1};
   std::atomic<int> effectAudit{0},effectAuditMilliDb{-120000};
+  // Only explicit UI audition requests allocate the comparison engine.
+  bool selectEffectAudit(int mode);
   std::atomic<bool> acceptMirroredAux{false};
 #if IPLUG_EDITOR
   std::shared_ptr<mb4ui::Display> analysisDisplay;
@@ -47,7 +49,11 @@ public:
   void GetBusName(ERoute direction,int busIdx,int nBuses,WDL_String& str) const override;
 private:
   std::atomic<int> activePeakAlgorithm{0};
-  mb4::Engine engine,analysisEngine; mb4::EffectAudit outputAudit; mb4::InternalDetectorProbe learnProbe;
+  mb4::Engine engine; mb4::EngineCore analysisEngine; mb4::InternalDetectorProbe learnProbe;
+  std::unique_ptr<mb4::EffectAudit> auditOwner; // main-thread ownership, stable until instance destruction
+  std::atomic<mb4::EffectAudit*> publishedAudit{nullptr};
+  mb4::EffectAudit* activeAudit=nullptr; // audio-thread only
+  static_assert(std::atomic<mb4::EffectAudit*>::is_always_lock_free,"lock-free audit publication required");
   unsigned analysisToken=0,analysisRoute=0,analysisEpoch=0;int analysisCount=0;std::array<double,3> analysisCross{};
   mb4::AuxIdentity auxIdentity;
 #endif

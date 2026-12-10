@@ -3,12 +3,44 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <tuple>
+#include <type_traits>
+#if !defined(MB4_FORCE_SCALAR_DETECTORS) && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#include <emmintrin.h>
+#define MB4_DETECTOR_SSE2 1
+#if !defined(MB4_DISABLE_AVX) && (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER))
+#include <immintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#define MB4_AVX_FUNCTION __declspec(noinline)
+#define MB4_AVX_INLINE __forceinline
+#else
+#define MB4_AVX_FUNCTION __attribute__((target("avx,no-fma"),noinline))
+#define MB4_AVX_INLINE __attribute__((target("avx,no-fma"),always_inline)) inline
+#endif
+#define MB4_DETECTOR_AVX 1
+#endif
+#elif !defined(MB4_FORCE_SCALAR_DETECTORS) && (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#define MB4_DETECTOR_NEON 1
+#endif
 namespace mb4 {
+#if defined(MB4_DETECTOR_AVX)
+inline bool detectorAVXAvailable(){
+#if defined(_MSC_VER) && !defined(__clang__)
+  int cpu[4]{};__cpuid(cpu,0);if(cpu[0]<1)return false;__cpuid(cpu,1);
+  // Both CPU AVX and OS saving of the YMM register state are required.
+  return (cpu[2]&(1<<28))&&(cpu[2]&(1<<27))&&((_xgetbv(0)&6)==6);
+#else
+  return __builtin_cpu_supports("avx");
+#endif
+}
+#endif
 constexpr double maxFocusDepth=120., maxRange=120., minThreshold=-120.;
 constexpr double defaultFocusThreshold=-48., defaultFocusRatio=8.;
 constexpr double pi=3.14159265358979323846;
-inline double amp(double db){return std::pow(10.,db/20.);}
-inline double db(double a){return 20.*std::log10(std::max(a,1e-12));}
+inline double amp(double db){return db==0.?1.:std::pow(10.,db/20.);}
+inline double db(double a){return a==1.?0.:20.*std::log10(std::max(a,1e-12));}
 inline double pole(double ms,double sr){return std::exp(-1./(0.001*ms*sr));}
 inline double curve(double level,double threshold,double ratio,double knee,double range){
   const double x=level-threshold, slope=1./ratio-1.;
@@ -298,6 +330,10 @@ inline double glueBudget(const Band& b){return b.spectral&&b.source==InternalBan
 enum SaturationCharacter { OriginalColor, TubeColor, TapeColor, TransformerColor, SaturationCharacterCount };
 inline constexpr const char* saturationCharacterNames[]={"Original","Tube-inspired","Tape-inspired","Transformer-inspired"};
 struct Settings { std::array<double,3> cross{120,800,4000}; std::array<Band,4> band{}; double output=0, masterMix=1, glueLink=0., detectorHP=0., detectorLP=0.; int audition=-1,count=4, saturationCharacter=OriginalColor, saturationOversampling=0, peakProtection=0, dynamicsResponse=StandardResponse, peakAlgorithm=0, sideDynamicsResponse=StandardResponse; };
+// Exact field comparison (never memcmp padding): repeated host block settings
+// need not re-prepare poles or other coefficients. Every saved/active field is included.
+inline bool sameBandSettings(const Band& a,const Band& b){return std::tie(a.threshold, a.ratio, a.attack, a.release, a.knee, a.makeup, a.range, a.mix, a.source, a.rms, a.bypass, a.solo, a.spectral, a.glue, a.autoMakeup, a.warmth, a.detail, a.focus, a.focusFlat, a.manualFocus, a.fixedFocus, a.focusHz, a.focusQ, a.focusDepth, a.focusWidth, a.focusThreshold, a.focusRatio)==std::tie(b.threshold, b.ratio, b.attack, b.release, b.knee, b.makeup, b.range, b.mix, b.source, b.rms, b.bypass, b.solo, b.spectral, b.glue, b.autoMakeup, b.warmth, b.detail, b.focus, b.focusFlat, b.manualFocus, b.fixedFocus, b.focusHz, b.focusQ, b.focusDepth, b.focusWidth, b.focusThreshold, b.focusRatio);}
+inline bool sameEngineSettings(const Settings& a,const Settings& b){if(!(std::tie(a.cross, a.output, a.masterMix, a.glueLink, a.detectorHP, a.detectorLP, a.audition, a.count, a.saturationCharacter, a.saturationOversampling, a.peakProtection, a.dynamicsResponse, a.peakAlgorithm, a.sideDynamicsResponse)==std::tie(b.cross, b.output, b.masterMix, b.glueLink, b.detectorHP, b.detectorLP, b.audition, b.count, b.saturationCharacter, b.saturationOversampling, b.peakProtection, b.dynamicsResponse, b.peakAlgorithm, b.sideDynamicsResponse)))return false;for(int i=0;i<4;++i)if(!sameBandSettings(a.band[i],b.band[i]))return false;return true;}
 // Internal compression uses a short recovery after isolated hits and a
 // slower recovery after sustained gain reduction. All coefficients are
 // prepared at block rate. The user's release remains the nominal time.
@@ -406,7 +442,7 @@ struct WarmthState {
   std::array<Color,7> colors{}; // private modes 4=mu, 5=tape, 6=FET transformer, 7=optical tube
   double tapeLag=0.;
   // A single stereo-shared crossfade per sample, not per channel.
-  void selectCharacter(int mode){for(int k=0;k<int(colors.size());++k){auto& c=colors[k];const double target=mode==k+1?1.:0.;c.blend=target+colorPole*(c.blend-target);if(target==0.&&c.blend<1.e-7)c={};}}
+  void selectCharacter(int mode){for(int k=0;k<int(colors.size());++k){auto& c=colors[k];const double target=mode==k+1?1.:0.;if(target==0.&&c.blend==0.)continue;c.blend=target+colorPole*(c.blend-target);if(target==0.&&c.blend<1.e-7)c={};}}
   double alternate(int k,int ch,double t,double norm,double safety){
     auto& c=colors[k];
     // Learned/low amounts retain fixed analog headroom. Above 40%, the
@@ -626,7 +662,7 @@ struct DetailState {
     return amp(gainDb);
   }
 };
-struct BandState { double localPeakGlue=0.,appliedGlue=0.;bool peakGlueActive=false;double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,glueAverage=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0; RecoveryTiming recovery{},peakRecovery{}; OpticalEnvelope optical{}; FetEnvelope fet{}; VcaEnvelope vca{}; MuEnvelope mu{}; TapeEnvelope tape{}; ParallelEnvelope parallel{}; ExternalTiming external{},externalPeak{},internalPeakModel{}; };
+struct BandState { double cachedWetDb=0.,cachedWetGain=1.; double localPeakGlue=0.,appliedGlue=0.;bool peakGlueActive=false;double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,glueAverage=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0; RecoveryTiming recovery{},peakRecovery{}; OpticalEnvelope optical{}; FetEnvelope fet{}; VcaEnvelope vca{}; MuEnvelope mu{}; TapeEnvelope tape{}; ParallelEnvelope parallel{}; ExternalTiming external{},externalPeak{},internalPeakModel{}; };
 #include "Spectral.h"
 // Manual depth is a requested dynamic attenuation, not merely a ceiling.
 // Use a fixed 12 dB engagement span: at sufficient trigger level the full
@@ -672,7 +708,7 @@ struct DetectorEQ {
 };
 class EngineCore {
   double linkedDrive=0.,linkedMix=0.,linkedAttack=0.,linkedRelease=0.,linkedPower=0.,linkedReference=0.;
-  double sr=48000,smooth=0,rmsPole=0,glueAveragePole=0,output=0,masterMix=1; int countdown=0;
+  double sr=48000,smooth=0,rmsPole=0,glueAveragePole=0,output=0,masterMix=1,cachedOutputDb=0,cachedOutputGain=1; int countdown=0;
   Settings p{}; std::array<double,3> current{}; std::array<LR,3> filters{};
   std::array<Tree,2> main{},side{}; std::array<BandState,4> state{}; std::array<DetectorEQ,4> detectorEQ{};
   std::array<FocusState,4> focus{}; std::array<AutoMakeupState,4> makeupMatch{}; std::array<WarmthProcessor,4> warmth{}; std::array<DetailState,4> detail{}; SpectralBank spectral; InternalPeakBank internalPeaks;
@@ -732,6 +768,7 @@ public:
         linkLimit[i]=limit;++linkedBands;
         busL+=a[i];busR+=b[i];
       }
+      if(linkedBands>0||linkedMix>0.){
       // One stereo-linked RMS detector receives the sum before individual
       // compression. A kick in one participating band moves the other bands
       // together. Track the program level slowly; cap shared bus GR at 4 dB.
@@ -748,11 +785,12 @@ public:
       const double target=linkedBands>=2?requestedLink:0.;
       linkedMix=target+smooth*(linkedMix-target);
       if(linkedMix<1e-8)linkedMix=0.;
+      }else linkedDrive=linkedPower=linkedReference=0.;
     }else linkedDrive=linkedPower=linkedReference=0.;
     auto linkedGain=[&](int i,double local){return linkedMix>0.&&linkLimit[i]>0.?local+linkedMix*(-std::min(4.,linkLimit[i])*linkedDrive-local):local;};
     std::array<double,2> dry{}, wetOut{}, audition{};
     std::array<std::array<double,2>,4> spectralWet{};
-    Quad focusDelta{};
+    Quad focusDelta{}, wetGains{};
     const int selected=std::clamp(p.audition+1,0,4);
     for(int j=0;j<5;++j){const double target=j==selected?1.:0.;listen[j]=target+smooth*(listen[j]-target);}
     const double wet=std::clamp(p.masterMix,0.,1.);
@@ -763,7 +801,7 @@ public:
       if(!spectralActive(v))detectorEQ[i].tick(x,y,smooth);
       audition[0]+=x*listen[i+1];audition[1]+=y*listen[i+1];
       double power=std::max(x*x,y*y);s.rmsPower=power+rmsPole*(s.rmsPower-power);
-      double level=v.rms?10.*std::log10(std::max(s.rmsPower,1e-24)):db(std::max(std::abs(x),std::abs(y)));
+      double level=spectralActive(v)?0.:(v.rms?10.*std::log10(std::max(s.rmsPower,1e-24)):db(std::max(std::abs(x),std::abs(y))));
       detector[i]=v.rms?std::sqrt(std::max(s.rmsPower,0.)):std::max(std::abs(x),std::abs(y));
       const bool conventionalInternal=v.source<ExternalBand&&!spectralActive(v);
       const bool optical=conventionalInternal&&p.dynamicsResponse==OpticalResponse;
@@ -816,7 +854,8 @@ public:
       // Both master paths use the same phase-compensated bands. Solo
       // remains an audition mask even with master mix at zero.
       effective[i]=db(1.+masterMix*s.blend*(amp(s.reduction)-1.));
-      const double wetGain=amp(s.reduction+s.makeup);
+      const double wetDb=s.reduction+s.makeup;if(wetDb!=s.cachedWetDb){s.cachedWetDb=wetDb;s.cachedWetGain=amp(wetDb);}
+      const double wetGain=wetGains[i]=s.cachedWetGain;
       const double gain=1.+s.blend*(wetGain-1.);
       auto& f=focus[i];
       // When disabled and fully released, the original R006 path is exact.
@@ -890,7 +929,7 @@ public:
     const bool spectralRunning=externalRunning||internalRunning;
     // Add only the spectral delta from the wet branch. This preserves the
     // original scalar-compression path bit-for-bit with spectral mode off.
-    if(spectralRunning)for(int i=0;i<p.count;++i){const auto& s=state[i];const double g=amp(s.reduction+s.makeup),blend=s.blend*s.solo;
+    if(spectralRunning)for(int i=0;i<p.count;++i){const auto& s=state[i];const double g=wetGains[i],blend=s.blend*s.solo;
       wetOut[0]+=(spectralWet[i][0]-a[i]*g)*blend;wetOut[1]+=(spectralWet[i][1]-b[i]*g)*blend;}
     // Estimate loss before independent glue. Upper manual recovery can also
     // estimate focus loss, without bypassing the final focus filter.
@@ -937,6 +976,10 @@ public:
       // Color before adaptive makeup so recovery cannot modulate saturation drive.
       // Scale the color residual with the same recovery gain as the linear wet signal.
       const bool external=v.source>=ExternalBand;
+      double detailGain=1.;auto& lift=detail[i];
+      // No detector/logarithms or gain calculation when Lift is off and its
+      // release has completed. Preserve exactly the old reset and release.
+      if(v.detail>0.||lift.gainDb!=0.){
       // Never lift a band during its intentional external ducking; manual focus
       // remains downstream. Use actual spectral/scalar reduction plus trigger.
       // Ordinary downward compression must not disable upward compression.
@@ -948,9 +991,10 @@ public:
       // of the downward threshold; a pure upward setting retains its explicit
       // threshold law. No extra serialized parameter is needed.
       const bool upward=p.dynamicsResponse==UpwardResponse&&!external&&!spectralActive(v)&&(v.ratio<=1.00001||v.range<=.00001);
-      const double detailGain=upward?detail[i].tickUpward(a[i],b[i],v.detail,detailAllowed,v.threshold):
-        detail[i].tick(a[i],b[i],v.detail,detailAllowed,external?intentional:0.);
+      detailGain=upward?lift.tickUpward(a[i],b[i],v.detail,detailAllowed,v.threshold):
+        lift.tick(a[i],b[i],v.detail,detailAllowed,external?intentional:0.);
       if(detailGain!=1.){const double delta=(detailGain-1.)*m.gain*s.blend*s.solo;for(int ch=0;ch<2;++ch)wetOut[ch]+=spectralWet[i][ch]*delta;}
+      }else if(lift.power!=0.||lift.reference!=0.||lift.peak!=0.)lift.power=lift.reference=lift.peak=0.;
       auto& w=warmth[i];const double target=std::clamp(v.warmth,0.,1.);
       if(target>0.||w.amount>0.){
         w.amount=target+smooth*(w.amount-target);
@@ -977,7 +1021,7 @@ public:
         const double flat=f.flatBlend>0&&f.shapeBlend>0?f.flat.tick(ch,x):bell;
         const double rounded=f.flatBlend>0&&f.shapeBlend<1?f.rounded.tick(ch,x):bell;
         const double shaped=rounded+f.shapeBlend*(flat-rounded);wetOut[ch]=bell+f.flatBlend*(shaped-bell);}}
-    output=p.output+smooth*(output-p.output); const double g=amp(output);
+    output=p.output+smooth*(output-p.output);if(output!=cachedOutputDb){cachedOutputDb=output;cachedOutputGain=amp(output);}const double g=cachedOutputGain;
     preTrim={((dry[0]+masterMix*(wetOut[0]-dry[0]))*listen[0]+audition[0]),((dry[1]+masterMix*(wetOut[1]-dry[1]))*listen[0]+audition[1])};
     return {preTrim[0]*g,preTrim[1]*g};
   }
@@ -1071,7 +1115,7 @@ public:
     // when a band-topology crossfade defers the other settings.
     if(outputPeakAlgorithm!=p.peakAlgorithm){guard.reset(rate);trueGuard.deactivate();}
     outputPeakAlgorithm=p.peakAlgorithm;outputPeakProtection=p.peakProtection;
-    p.count=std::clamp(p.count,1,4);const auto modes=changedModes(p);const bool layout=count&&count!=p.count;
+    p.count=std::clamp(p.count,1,4);if(count&&!queued&&sameEngineSettings(current,p))return;const auto modes=changedModes(p);const bool layout=count&&count!=p.count;
     // A new topology during a fade is deferred, not allowed to interrupt it.
     // Latest settings win, including cancellation back to the current topology.
     if(remaining&&(layout||modes)){pending=p;queued=true;return;}
