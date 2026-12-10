@@ -2,7 +2,13 @@
 // Frozen R040 detector probe for equivalence tests.
 namespace mb4 {
 class ReferenceProbe {
-  std::array<SpectralCell,spectralCells> cells{};
+  // Preserve the independent pre-optimization detector recurrence in this
+  // test only. Production SpectralCell no longer owns these state arrays.
+  struct ReferenceCell : SpectralCell {
+    std::array<std::array<Biquad,2>,2> detector{};
+    double peak=0.;
+  };
+  std::array<ReferenceCell,spectralCells> cells{};
   int valid=0,hop=48,phase=0,count=0; double rate=48000;
   std::array<double,3> cross{}; Quad held{};
 public:
