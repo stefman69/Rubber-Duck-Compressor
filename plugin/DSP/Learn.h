@@ -823,10 +823,9 @@ inline bool limitingStyle(CompressionFlavor f){return f==CompressionFlavor::Limi
 inline int preferredStyleBands(CompressionFlavor f){switch(f){case CompressionFlavor::Adaptive:return 0;case CompressionFlavor::Upward:case CompressionFlavor::Downward:return 4;case CompressionFlavor::Parallel:case CompressionFlavor::Tape:return 2;default:return 1;}}
 inline int styleResponse(CompressionFlavor f){switch(f){case CompressionFlavor::FET:return FetResponse;case CompressionFlavor::VCA:return VcaResponse;case CompressionFlavor::Tape:return TapeResponse;case CompressionFlavor::Optical:return OpticalResponse;case CompressionFlavor::VariableMu:return MuResponse;case CompressionFlavor::Parallel:return ParallelResponse;case CompressionFlavor::Upward:return UpwardResponse;default:return StandardResponse;}}
 inline int styleColor(CompressionFlavor f,int current){switch(f){case CompressionFlavor::Adaptive:return current;case CompressionFlavor::Optical:case CompressionFlavor::VariableMu:return TubeColor;case CompressionFlavor::Tape:return TapeColor;case CompressionFlavor::FET:return TransformerColor;default:return OriginalColor;}}
-// Peak-oriented adaptations of these styles are the default. Bus/leveling,
-// parallel, upward and limiting styles remain conventional unless explicitly
-// switched to peak mode (upward and limiters stay conventional).
-inline bool prefersInternalPeaks(CompressionFlavor f){return f==CompressionFlavor::Adaptive||f==CompressionFlavor::FET||f==CompressionFlavor::Downward||f==CompressionFlavor::Tape;}
+// Conventional split-band compression is the default for all styles.
+// Explicit peak mode is still calibrated against the narrow detector.
+inline bool prefersInternalPeaks(CompressionFlavor){return false;}
 inline bool allowsInternalPeaks(CompressionFlavor f){return f!=CompressionFlavor::Upward&&!limitingStyle(f);}
 inline bool styleRms(CompressionFlavor f){return f==CompressionFlavor::Optical||f==CompressionFlavor::VariableMu||f==CompressionFlavor::Tape;}
 inline double styleThreshold(double ref,double target,double ratio,double knee,double range,CompressionFlavor f){

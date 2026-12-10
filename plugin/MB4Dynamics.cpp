@@ -51,8 +51,8 @@ MB4Dynamics::MB4Dynamics(const InstanceInfo& info):Plugin(info,MakeConfig(NumPar
     auto fr=name("Focus ratio");GetParam(focusRatioIdx(b))->InitDouble(fr.c_str(),mb4::defaultFocusRatio,1,20,.1,":1");
     auto mf=name("Manual focus depth mode");GetParam(manualFocusIdx(b))->InitBool(mf.c_str(),false);
     auto fixed=name("Fixed focus cut mode");GetParam(fixedFocusIdx(b))->InitBool(fixed.c_str(),false);
-    auto wide=name("Internal band-wide compression");GetParam(wideIdx(b))->InitBool(wide.c_str(),false);
-    auto sp=name("Spectral sidechain");GetParam(spectralIdx(b))->InitBool(sp.c_str(),true);
+    auto wide=name("Internal band-wide compression");GetParam(wideIdx(b))->InitBool(wide.c_str(),true);
+    auto sp=name("Spectral sidechain");GetParam(spectralIdx(b))->InitBool(sp.c_str(),false);
     auto gl=name("Glue strength");GetParam(glueIdx(b))->InitDouble(gl.c_str(),0.,0.,3.,.1,"amt");
     auto wa=name("Internal warmth");GetParam(warmthIdx(b))->InitDouble(wa.c_str(),0.,0.,100.,1.,"%");
     auto dt=name("Lift");GetParam(detailIdx(b))->InitDouble(dt.c_str(),0.,0.,100.,1.,"%");

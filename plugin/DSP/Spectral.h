@@ -21,9 +21,10 @@ struct SpectralCell {
   double recoveryHistory=0.,audioGain=1.,targetGain=1.;
   std::array<std::array<Biquad,2>,2> detector{};
   std::array<Biquad,2> audio{};
+  std::array<FocusFilter,2> externalAudio{};double externalG=0.;
   int owner=0;bool detect=false;
   void configure(double f,double sr,bool internal){
-    hz=center=f;const double w=2.*pi*f/sr;sine=std::sin(w);cosine=std::cos(w);
+    hz=center=f;const double w=2.*pi*f/sr;sine=std::sin(w);cosine=std::cos(w);externalG=std::tan(w*.5);
     const double a=sine/(2.*(internal?14.:5.5)),n=1./(1.+a);
     detectorCoeff={a*n,0.,-a*n,-2.*cosine*n,(1.-a)*n};
     alpha=sine/(2.*(internal?internalPeakQ:6.5));if(internal){const double n=1./(1.+alpha);eq={alpha*n,0.,-alpha*n,-2.*cosine*n,(1.-alpha)*n};}peakDecay=pole(std::clamp(1000./f,5.,60.),sr);
@@ -42,8 +43,10 @@ struct SpectralCell {
       // function is identical to the fixed-pole notch at steady gain.
       eq={alpha*n,0.,-alpha*n,-2.*cosine*n,(1.-alpha)*n};return;
     }
-    applied=dbGain;const double a=std::pow(10.,dbGain/40.),n=1./(1.+alpha/a);
-    eq={(1.+alpha*a)*n,-2.*cosine*n,(1.-alpha*a)*n,-2.*cosine*n,(1.-alpha/a)*n};
+    // Same steady-state peaking response as the original RBJ filter.
+    // The audio path now uses a TPT integrator, with smoothly changing
+    // damping and mix instead of replacing recursive coefficients at a hop.
+    applied=dbGain;targetGain=amp(dbGain);
   }
 };
 // Shared local-maximum interpolation: the production detector and learning
@@ -124,10 +127,10 @@ template<bool Internal> class SpectralBankImpl {
   }
   static double smoothstep(double v){v=std::clamp(v,0.,1.);return v*v*(3.-2.*v);}
 public:
-  void reset(double sr){rate=sr;hop=Internal?std::max(16,int(sr*.001)):16;phase=0;running=false;valid=0;lastCount=0;active={};powerPole=pole(10.,sr);gainSmooth=pole(1.,sr);motion={};motionAverage=pole(180.,sr/hop);motionTravel=pole(100.,sr/hop);motionBlend=pole(120.,sr);motionDepth=pole(100.,sr/hop);for(auto& cell:cells)cell={};for(int i=0;i<cellCount;++i){const double f=spectralHz(i*(Internal?1:4));if(f>=sr*.45)break;cells[i].configure(f,sr,Internal);++valid;}}
+  void reset(double sr){rate=sr;hop=Internal?std::max(16,int(sr*.001)):16;phase=0;running=false;valid=0;lastCount=0;active={};powerPole=pole(10.,sr);gainSmooth=pole(Internal?3.:20.,sr);motion={};motionAverage=pole(180.,sr/hop);motionTravel=pole(100.,sr/hop);motionBlend=pole(120.,sr);motionDepth=pole(100.,sr/hop);for(auto& cell:cells)cell={};for(int i=0;i<cellCount;++i){const double f=spectralHz(i*(Internal?1:4));if(f>=sr*.45)break;cells[i].configure(f,sr,Internal);++valid;}}
   // A mode transition gets its own new gain path. Keep valid detector
   // history for neighbouring bands, but never carry obsolete cuts into it.
-  void clearBandReduction(int band){motion[band]={};for(int i=0;i<valid;++i){auto& c=cells[i];if(c.owner!=band)continue;c.audio={};c.reduction=c.applied=c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;if constexpr(!Internal)c.eq={};}}
+  void clearBandReduction(int band){motion[band]={};for(int i=0;i<valid;++i){auto& c=cells[i];if(c.owner!=band)continue;c.audio={};c.externalAudio={};c.reduction=c.applied=c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;if constexpr(!Internal)c.eq={};}}
   void clearResponseHistory(){for(int i=0;i<valid;++i)cells[i].recoveryHistory=0.;}
   void clearSide(){for(int i=0;i<valid;++i){auto& c=cells[i];c.detector={};c.peak=c.power=c.level=c.recoveryHistory=0.;}}
   // Process each owning band before wet/dry mixing. The dry path stays exact.
@@ -144,7 +147,7 @@ public:
     if(!phase&&(lastCount!=p.count||lastCross!=cross)){
       if(lastCount!=p.count)motion={};lastCount=p.count;lastCross=cross;
       for(int i=0;i<valid;++i){auto& c=cells[i];const int owner=bandAt(c.hz,cross,p.count);
-        if(owner!=c.owner){motion[c.owner]={};motion[owner]={};c.audio={};c.reduction=c.applied=c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;c.eq={};c.owner=owner;}}
+        if(owner!=c.owner){motion[c.owner]={};motion[owner]={};c.audio={};c.externalAudio={};c.reduction=c.applied=c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;c.eq={};c.owner=owner;}}
     }
     if constexpr(Internal)if(!phase){for(int i=0;i<valid;++i){auto& c=cells[i];
       const bool needed=active[c.owner]||active[cells[std::max(0,i-6)].owner]||active[cells[std::min(valid-1,i+6)].owner];
@@ -231,9 +234,9 @@ public:
       else for(int b=0;b<p.count;++b)scales[b]=capBand(b,std::max(0.,p.band[b].range),centers);
       for(int i=0;i<valid;++i){auto& c=cells[i];
         // Per-band wet/dry mix and solo/bypass are applied by EngineCore.
-        c.updateEQ(c.reduction*scales[c.owner],Internal,centers[i],rate);tail|=std::abs(c.applied)>.0005;
+        c.updateEQ(c.reduction*scales[c.owner],Internal,centers[i],rate);tail|=std::abs(c.applied)>.0005||std::abs(c.audioGain-1.)>1e-6;
       }
-      if(!enabled&&!tail){for(int i=0;i<valid;++i){auto& c=cells[i];c.audio={};c.detector={};c.reduction=c.applied=c.peak=c.power=c.level=0.;c.eq={};c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;}running=false;return false;}
+      if(!enabled&&!tail){for(int i=0;i<valid;++i){auto& c=cells[i];c.audio={};c.externalAudio={};c.detector={};c.reduction=c.applied=c.peak=c.power=c.level=0.;c.eq={};c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;}running=false;return false;}
     }
     const auto before=wet;
     Quad deepest{};Quad deepestGain{1.,1.,1.,1.};
@@ -243,10 +246,17 @@ public:
           c.audioGain=c.targetGain+gainSmooth*(c.audioGain-c.targetGain);
           for(int ch=0;ch<2;++ch){auto& x=wet[c.owner][ch];x+=(c.audioGain-1.)*c.audio[ch].tick(x,c.eq);}
           deepestGain[c.owner]=std::min(deepestGain[c.owner],c.audioGain);
-        }else {c.audio={};c.audioGain=1.;}
-      }else if(std::abs(c.applied)>.0005){for(int ch=0;ch<2;++ch)wet[c.owner][ch]=c.audio[ch].tick(wet[c.owner][ch],c.eq);deepest[c.owner]=std::min(deepest[c.owner],c.applied);}else c.audio={};
+        }else {c.audio={};c.externalAudio={};c.audioGain=1.;}
+      }else if(std::abs(c.applied)>.0005||std::abs(c.audioGain-1.)>1e-6){
+        c.audioGain=c.targetGain+gainSmooth*(c.audioGain-c.targetGain);
+        const double g=c.externalG,k=1./(6.5*std::sqrt(std::max(1e-12,c.audioGain)));
+        const double a1=1./(1.+g*(g+k)),a2=g*a1,a3=g*a2;
+        for(int ch=0;ch<2;++ch){auto& x=wet[c.owner][ch];x+=(c.audioGain-1.)*c.externalAudio[ch].tick(x,a1,a2,a3,k);}
+        deepestGain[c.owner]=std::min(deepestGain[c.owner],c.audioGain);
+      }else {c.externalAudio={};c.audioGain=1.;}
     }
-    if constexpr(Internal)for(int b=0;b<p.count;++b){const auto& st=state[b];deepest[b]=db(deepestGain[b]);
+    for(int b=0;b<p.count;++b)deepest[b]=db(deepestGain[b]);
+    if constexpr(Internal)for(int b=0;b<p.count;++b){const auto& st=state[b];
       for(auto& m:motion[b]){
         m.mix=m.targetMix+motionBlend*(m.mix-m.targetMix);
         m.gainDb=st.recovery.step(m.targetDb,m.gainDb,st.attack,m.history);
@@ -267,7 +277,7 @@ public:
     return true;
   }
   SpectralValues centers()const{SpectralValues g{};for(int i=0;i<valid;++i)g[i*(Internal?1:4)]=float(cells[i].center);return g;}
-  SpectralValues gains()const{SpectralValues g{};for(int i=0;i<valid;++i)g[i*(Internal?1:4)]=float(Internal?db(cells[i].audioGain):cells[i].applied);return g;}
+  SpectralValues gains()const{SpectralValues g{};for(int i=0;i<valid;++i)g[i*(Internal?1:4)]=float(db(cells[i].audioGain));return g;}
 };
 using SpectralBank=SpectralBankImpl<false>;
 using InternalPeakBank=SpectralBankImpl<true>;
