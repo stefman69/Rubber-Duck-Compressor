@@ -22,6 +22,7 @@ struct SpectralCell {
   std::array<std::array<Biquad,2>,2> detector{};
   std::array<Biquad,2> audio{};
   std::array<FocusFilter,2> externalAudio{};double externalG=0.;
+  std::array<std::array<Biquad,2>,2> mainDetector{};double mainPeak=0.;
   int owner=0;bool detect=false;
   void configure(double f,double sr,bool internal){
     hz=center=f;const double w=2.*pi*f/sr;sine=std::sin(w);cosine=std::cos(w);externalG=std::tan(w*.5);
@@ -138,7 +139,7 @@ public:
   // A relative floor rejects off-frequency detector leakage without normalising
   // away the actual sidechain amplitude. Multiple simultaneous peaks are allowed.
   bool tick(std::array<std::array<double,2>,4>& wet,const Settings& p,const std::array<double,3>& cross,
-            const std::array<BandState,4>& state,double sl,double sr,bool sc,double master,Quad& effective){
+            const std::array<BandState,4>& state,double sl,double sr,bool sc,double master,Quad& effective,double mainL=0.,double mainR=0.){
     bool enabled=false;for(int b=0;b<4;++b){active[b]=b<p.count&&spectralActive(p.band[b])&&(Internal?p.band[b].source==InternalBand:p.band[b].source>=ExternalBand);if constexpr(Internal)active[b]=active[b]&&p.band[b].ratio>1.&&p.band[b].range>0.;enabled|=active[b];}
     if(!enabled&&!running)return false;
     if(!running){phase=0;running=true;lastCount=0;}
@@ -154,7 +155,8 @@ public:
       if(c.detect&&!needed){c.detector={};c.peak=c.power=c.level=0.;}c.detect=needed;}}
     for(int i=0;i<valid;++i){auto& c=cells[i];
       if constexpr(Internal)if(!c.detect)continue;
-      if(!enabled){c.peak=c.power=c.level=0.;continue;}
+      if(!enabled){c.peak=c.power=c.level=c.mainPeak=0.;c.mainDetector={};continue;}
+      if constexpr(!Internal){double m[2]={mainL,mainR};for(int ch=0;ch<2;++ch)for(auto& f:c.mainDetector[ch])m[ch]=f.tick(m[ch],c.detectorCoeff);c.mainPeak=std::max(c.mainPeak*c.peakDecay,std::max(std::abs(m[0]),std::abs(m[1])));}
       double v[2]={sc?sl:0.,sc?sr:0.};
       for(int ch=0;ch<2;++ch)for(auto& f:c.detector[ch])v[ch]=f.tick(v[ch],c.detectorCoeff);
       const double peak=std::max(std::abs(v[0]),std::abs(v[1])),power=peak*peak;
@@ -163,6 +165,7 @@ public:
     if(++phase>=hop){phase=0;
       for(int i=0;i<valid;++i){auto& c=cells[i];c.level=p.band[c.owner].rms?std::sqrt(std::max(0.,c.power)):c.peak;}
       bool tail=false;
+      Quad mainTop{};if constexpr(!Internal)for(int i=0;i<valid;++i)mainTop[cells[i].owner]=std::max(mainTop[cells[i].owner],cells[i].mainPeak);
       std::array<double,cellCount> centers{},peakHz{},peakTarget{},peakAmplitude{};
       for(int i=0;i<valid;++i){auto& c=cells[i];const auto& b=p.band[c.owner];const auto& s=state[c.owner];
         centers[i]=c.center;double target=0.;if(sc&&active[c.owner]&&c.level>1e-10){
@@ -173,6 +176,7 @@ public:
           // Internal narrows leakage rejection; external is unchanged.
           const double weight=Internal?smoothstep((relative+8.)/6.):smoothstep((relative+19.)/11.);
           target=curve(db(c.level),b.threshold,std::max(1.,b.ratio),b.knee,b.range)*weight;
+          if constexpr(!Internal){const double gate=std::max(amp(-85.),mainTop[c.owner]*.003);target*=smoothstep((c.mainPeak/gate-1.)/3.);}
           if constexpr(Internal){
             // Only local maxima get a cut; neighbouring detector bins are
             // evidence of the same peak, not extra compression targets.
@@ -221,7 +225,7 @@ public:
             const double shallow=smoothstep((12.-depth)/6.);m.flat=shallow;
             const double travel=2.*std::log(2.)*std::max(.008,m.travel);
             const double narrow=std::clamp(.75*std::cbrt(amp(-depth))/travel,1.5,12.);
-            const double broad=std::clamp(.7*amp(-depth)/travel,.75,12.);
+            const double broad=std::clamp(.62*amp(-depth)/travel,.75,12.);
             const double q=broad+shallow*(narrow-broad);
             const double g=std::tan(pi*center/rate);m.k=1./q;m.a1=1./(1.+g*(g+m.k));m.a2=g*m.a1;m.a3=g*m.a2;}
           const double available=std::max(0.,p.band[b].range+state[b].reduction);

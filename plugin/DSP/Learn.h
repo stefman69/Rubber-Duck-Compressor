@@ -762,6 +762,26 @@ inline void coordinateGuidedExternal(Guess& core,Guess& extras,Instrument main,I
 }
 // R057: share a single learned attenuation budget per external band.
 // This changes recommendations only; manual focus and glue remain unrestricted.
+inline void lightAutomaticFocus(FocusPlan& plan,Strength strength){
+  const double cap=std::array<double,5>{.5,1.,1.5,2.5,4.}[strengthRank(strength)];
+  for(auto& f:plan)if(f.hz>0.)f.depth=std::min(cap,.15*f.depth);
+}
+// Fit the spectral trigger from simultaneous band activity, not the full-range
+// trigger or focus threshold. Allow for the narrower detector passband.
+inline void calibrateLiveSidePeaks(Guess& g,const LearnData& d,int b,Strength strength){
+  auto& q=g.bands[b];if(!q.selected||q.source<ExternalBand)return;
+  double top=0.,mainTop=0.;for(const auto& w:d.windows){top=std::max(top,w.peak[b]);mainTop=std::max(mainTop,w.main[b]);}
+  std::array<double,LearnWindows> levels{};int n=0;
+  for(const auto& w:d.windows)if(w.peak[b]>=std::max(amp(-65.),top*.10)&&w.main[b]>=std::max(1e-14,mainTop*.003))levels[n++]=db(w.peak[b]);
+  if(n<10)return;
+  const int rank=strengthRank(strength);const double ref=quantile(levels,n,.65)-3.;
+  const double oldTarget=-curve(q.peak,q.threshold,q.ratio,q.knee,q.range);
+  const double desired=std::clamp(std::max(oldTarget,std::array<double,5>{2.,4.,8.,14.,24.}[rank]),0.,maxRange);
+  q.source=ExternalBand;q.ratio=std::max(q.ratio,std::array<double,5>{2.,3.,4.,7.,12.}[rank]);
+  q.range=std::min(maxRange,std::max(q.range,desired+2.));
+  q.threshold=internalThreshold(ref,desired,q.ratio,q.knee,q.range);
+  if(g.transient)q.release=std::min(q.release,180.);
+}
 inline void coordinateExternalBudget(Guess& core,Guess& extras,int count){
   for(int b=0;b<std::clamp(count,1,4);++b){auto& q=core.bands[b];auto& e=extras.bands[b];
     if(!q.selected||q.source<ExternalBand)continue;
@@ -823,11 +843,27 @@ inline bool limitingStyle(CompressionFlavor f){return f==CompressionFlavor::Limi
 inline int preferredStyleBands(CompressionFlavor f){switch(f){case CompressionFlavor::Adaptive:return 0;case CompressionFlavor::Upward:case CompressionFlavor::Downward:return 4;case CompressionFlavor::Parallel:case CompressionFlavor::Tape:return 2;default:return 1;}}
 inline int styleResponse(CompressionFlavor f){switch(f){case CompressionFlavor::FET:return FetResponse;case CompressionFlavor::VCA:return VcaResponse;case CompressionFlavor::Tape:return TapeResponse;case CompressionFlavor::Optical:return OpticalResponse;case CompressionFlavor::VariableMu:return MuResponse;case CompressionFlavor::Parallel:return ParallelResponse;case CompressionFlavor::Upward:return UpwardResponse;default:return StandardResponse;}}
 inline int styleColor(CompressionFlavor f,int current){switch(f){case CompressionFlavor::Adaptive:return current;case CompressionFlavor::Optical:case CompressionFlavor::VariableMu:return TubeColor;case CompressionFlavor::Tape:return TapeColor;case CompressionFlavor::FET:return TransformerColor;default:return OriginalColor;}}
-// Conventional split-band compression is the default for all styles.
-// Explicit peak mode is still calibrated against the narrow detector.
-inline bool prefersInternalPeaks(CompressionFlavor){return false;}
+// Peak-oriented variants default to the narrow detector; bus/leveling and general Adaptive remain conventional.
+inline bool prefersInternalPeaks(CompressionFlavor f){return f==CompressionFlavor::Downward||f==CompressionFlavor::FET;}
 inline bool allowsInternalPeaks(CompressionFlavor f){return f!=CompressionFlavor::Upward&&!limitingStyle(f);}
 inline bool styleRms(CompressionFlavor f){return f==CompressionFlavor::Optical||f==CompressionFlavor::VariableMu||f==CompressionFlavor::Tape;}
+// Moderate reference settings, not an analysis of the source.
+inline Band manualStyleReference(CompressionFlavor f){
+  Band b;b.threshold=-20.;b.ratio=3.;b.attack=10.;b.release=120.;b.knee=6.;b.range=12.;
+  b.spectral=prefersInternalPeaks(f);b.rms=!b.spectral&&styleRms(f);
+  switch(f){
+    case CompressionFlavor::Adaptive:b.ratio=2.5;break;
+    case CompressionFlavor::FET:b.threshold=-28.;b.ratio=4.;b.attack=.5;b.release=100.;b.knee=2.;b.range=18.;b.warmth=.15;break;
+    case CompressionFlavor::Downward:b.threshold=-30.;b.ratio=4.;b.attack=8.;b.release=110.;b.range=18.;break;
+    case CompressionFlavor::Upward:b.threshold=-24.;b.ratio=2.;b.range=10.;b.attack=8.;b.release=180.;b.detail=.45;break;
+    case CompressionFlavor::Parallel:b.threshold=-24.;b.ratio=6.;b.attack=8.;b.release=110.;b.mix=.55;b.range=18.;break;
+    case CompressionFlavor::VCA:b.threshold=-18.;b.ratio=2.;b.attack=20.;b.release=150.;b.range=8.;break;
+    case CompressionFlavor::Optical:b.threshold=-24.;b.ratio=3.;b.attack=15.;b.release=350.;b.knee=9.;b.warmth=.10;break;
+    case CompressionFlavor::VariableMu:b.threshold=-22.;b.ratio=3.;b.attack=25.;b.release=220.;b.knee=12.;b.warmth=.10;break;
+    case CompressionFlavor::Tape:b.threshold=-20.;b.ratio=2.5;b.attack=8.;b.release=160.;b.knee=8.;b.warmth=.20;break;
+    case CompressionFlavor::Limiting:case CompressionFlavor::TrueLimiting:b.threshold=-10.;b.ratio=20.;b.attack=.1;b.release=80.;b.knee=1.;b.range=20.;break;
+  }return b;
+}
 inline double styleThreshold(double ref,double target,double ratio,double knee,double range,CompressionFlavor f){
   if(f!=CompressionFlavor::VariableMu)return internalThreshold(ref,target,ratio,knee,range);
   double lo=minThreshold,hi=0.;for(int i=0;i<32;++i){const double mid=(lo+hi)*.5;if(-muCurve(ref,mid,ratio,knee,range)>target)lo=mid;else hi=mid;}return (lo+hi)*.5;

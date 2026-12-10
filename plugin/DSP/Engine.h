@@ -637,9 +637,9 @@ inline double manualFocusTarget(double level,const Band& b){
   return -std::clamp(b.focusDepth,0.,maxFocusDepth)*std::clamp(drive/12.,0.,1.);
 }
 struct FocusState {
-  std::array<FocusFilter,2> main{},side{},recoveryProbe{};
+  std::array<FocusFilter,2> main{},side{},recoveryProbe{},collisionProbe{};
   FlatFocus flat{},rounded{};double flatBlend=0,shapeBlend=0,span=0;
-  double hz=1000,q=2,k=.5,a1=1,a2=0,a3=0,reduction=0,rms=0,manualPower=0,blend=0,detector=0,effective=0,sideHistory=0;
+  double hz=1000,q=2,k=.5,a1=1,a2=0,a3=0,reduction=0,rms=0,manualPower=0,collisionPower=0,blend=0,detector=0,effective=0,sideHistory=0;
   int countdown=0;bool initialized=false,external=false;
   void coefficients(double rate){k=1./q;const double g=std::tan(pi*hz/rate);a1=1./(1.+g*(g+k));a2=g*a1;a3=g*a2;}
 };
@@ -832,7 +832,7 @@ public:
         f.shapeBlend=(v.focusFlat?1.:0.)+smooth*(f.shapeBlend-(v.focusFlat?1.:0.));
         if(f.shapeBlend<1e-7)f.shapeBlend=0;if(f.shapeBlend>1.-1e-7)f.shapeBlend=1;
         const bool external=v.source>=ExternalBand, available=!external||sc;
-        if(f.external!=external){f.side={};f.rms=f.manualPower=f.sideHistory=0.;f.external=external;}
+        if(f.external!=external){f.side={};f.collisionProbe={};f.rms=f.manualPower=f.collisionPower=f.sideHistory=0.;f.external=external;}
         const double fl=f.side[0].tick(external?(sc?sl:0.):l,f.a1,f.a2,f.a3,f.k),fr=f.side[1].tick(external?(sc?srIn:0.):r,f.a1,f.a2,f.a3,f.k);
         const double power=std::max(fl*fl,fr*fr);f.rms=power+rmsPole*(f.rms-power);
         f.detector=available?(v.rms?std::sqrt(std::max(0.,f.rms)):std::max(std::abs(fl),std::abs(fr))):0.;
@@ -845,8 +845,25 @@ public:
         else f.manualPower=0.;
         // Fixed cut is independent of all detector and dynamics parameters.
         // It remains on the wet path and uses the same shaped focus filters.
-        const double target=v.fixedFocus?(v.focus?-std::clamp(v.focusDepth,0.,maxFocusDepth):0.):
+        double target=v.fixedFocus?(v.focus?-std::clamp(v.focusDepth,0.,maxFocusDepth):0.):
           (v.focus&&available?(v.manualFocus?manualFocusTarget(db(f.detector),v):curve(db(f.detector),v.focusThreshold,std::max(1.,v.focusRatio),v.knee,std::clamp(v.focusDepth,0.,maxFocusDepth))):0.);
+        // Hybrid focus supplements an active spectral sidechain compressor.
+        // Standalone focus-only and explicitly fixed cuts retain their original contract.
+        if(external&&sc&&v.focus&&!v.fixedFocus&&spectralActive(v)&&v.ratio>1.&&v.range>0.&&v.focusRatio>1.){
+          const double ml=f.collisionProbe[0].tick(l,f.a1,f.a2,f.a3,f.k),mr=f.collisionProbe[1].tick(r,f.a1,f.a2,f.a3,f.k);
+          const double mp=std::max(ml*ml,mr*mr);f.collisionPower=mp+rmsPole*(f.collisionPower-mp);
+          const double main=std::sqrt(std::max(0.,f.collisionPower));
+          const double sideLocal=std::sqrt(std::max(0.,f.rms));
+          const double localDrive=-curve(db(sideLocal),v.focusThreshold,v.focusRatio,0.,120.);
+          const double overlap=std::clamp(localDrive/9.,0.,1.)*std::clamp((db(main)+75.)/20.,0.,1.);
+          const double depth=std::clamp(v.focusDepth,0.,maxFocusDepth);
+          const double engage=depth>0.?std::clamp(-target/depth,0.,1.):0.;
+          // No baseline: a silent or sub-threshold trigger must be neutral.
+          // Full-source manual triggering provides a local sensitivity nudge
+          // even off-frequency; real collisions unlock the full depth.
+          const double dynamic=v.manualFocus?engage*(.40+.60*overlap):engage*std::clamp((db(main)+75.)/20.,0.,1.);
+          target=-depth*dynamic;
+        }else {f.collisionPower=0.;f.collisionProbe={};}
         const double t=target<f.reduction?s.attack:s.release;
         if(v.manualFocus||v.fixedFocus)f.sideHistory=0.;
         if(v.fixedFocus){ // Smooth edits independently of the compressor timing.
@@ -868,7 +885,7 @@ public:
     }
     if(analysis)for(int i=0;i<4;++i)analysis->focusPeak[i]=i<p.count?focus[i].detector:0.;
     for(int i=p.count;i<4;++i){effective[i]=detector[i]=0;if(focus[i].initialized)focus[i]={};}
-    const bool externalRunning=spectral.tick(spectralWet,p,current,state,sl,srIn,sc,masterMix,effective);
+    const bool externalRunning=spectral.tick(spectralWet,p,current,state,sl,srIn,sc,masterMix,effective,l,r);
     const bool internalRunning=internalPeaks.tick(spectralWet,p,current,state,l,r,true,masterMix,effective);
     const bool spectralRunning=externalRunning||internalRunning;
     // Add only the spectral delta from the wet branch. This preserves the
