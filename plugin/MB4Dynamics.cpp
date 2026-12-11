@@ -103,6 +103,7 @@ void MB4Dynamics::syncLimiterLatency(){
 void MB4Dynamics::OnReset(){syncLimiterLatency();engine.reset(GetSampleRate());activeAudit=publishedAudit.load(std::memory_order_acquire);if(activeAudit)activeAudit->reset(GetSampleRate());analysisEngine.reset(GetSampleRate());analysisToken=0;telemetry.reset(GetSampleRate());learner.resetAudio();}
 void MB4Dynamics::GetBusName(ERoute route,int bus,int,WDL_String& str) const{str.Set(route==ERoute::kOutput?"Output":bus==0?"Main Input":"Sidechain");}
 void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
+  const mb4::ScopedFlushToZero flushSubnormalsForThisBlock;
   mb4::Settings p;for(int i=0;i<3;++i)p.cross[i]=GetParam(i)->Value();p.output=GetParam(Output)->Value();p.masterMix=GetParam(MasterMix)->Value()/100.;p.glueLink=GetParam(GlueLink)->Value()/100.;p.detectorHP=GetParam(DetectorHP)->Value();p.detectorLP=GetParam(DetectorLP)->Value();p.saturationCharacter=int(GetParam(SaturationStyle)->Value());p.saturationOversampling=int(GetParam(SaturationOS)->Value());p.peakProtection=int(GetParam(PeakProtection)->Value());p.peakAlgorithm=activePeakAlgorithm.load(std::memory_order_acquire);p.dynamicsResponse=int(GetParam(AppliedDynamics)->Value());p.sideDynamicsResponse=int(GetParam(AppliedSideDynamics)->Value());
   for(int b=0;b<4;++b){auto v=[&](int f){return GetParam(idx(b,f))->Value();};auto& a=p.band[b];
     a.threshold=v(Threshold);a.ratio=v(Ratio);a.attack=v(Attack);a.release=v(Release);a.knee=v(Knee);a.makeup=v(Makeup);a.range=v(Range);a.mix=v(Mix)/100.;a.source=int(v(Detector));a.rms=v(Mode)!=0;a.bypass=v(Bypass)!=0;a.solo=v(Solo)!=0;
@@ -139,7 +140,7 @@ void MB4Dynamics::ProcessBlock(sample** in,sample** out,int frames){
   const bool capture=show||telemetry.analysisFramesRequested()||request.token;
   mb4::AnalysisSample analysis;
   for(int i=0;i<frames;++i){const auto x=layout.read(in,i);
-    auto processed=engine.tick(x[0],x[1],x[2],x[3],layout.sideConnected());
+    auto processed=engine.tick(x[0],x[1],x[2],x[3],layout.sideConnected(),nullptr,show);
     auto y=layout.adapt(auditEngine?auditEngine->tick(audit,processed,x[0],x[1],x[2],x[3],layout.sideConnected()):processed);
     if(learning&&learner.capturing()){analysisEngine.tick(x[0],x[1],request.internal?x[0]:x[2],request.internal?x[1]:x[3],request.internal||layout.sideConnected(),&analysis);if(request.internal){analysis.narrowMeasured=true;analysis.narrowPeak=learnProbe.tick(x[0],x[1],learnSettings.cross,learnSettings.count);analysis.narrowLower=learnProbe.lowerPeaks();}learner.push(analysis);}
     if(ol)out[0][i]=sample(y[0]);if(orr)out[1][i]=sample(y[1]);

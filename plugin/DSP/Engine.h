@@ -5,6 +5,10 @@
 #include <complex>
 #include <tuple>
 #include <type_traits>
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+#include <xmmintrin.h>
+#define MB4_HAS_MXCSR 1
+#endif
 #if !defined(MB4_FORCE_SCALAR_DETECTORS) && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
 #include <emmintrin.h>
 #define MB4_DETECTOR_SSE2 1
@@ -25,6 +29,32 @@
 #define MB4_DETECTOR_NEON 1
 #endif
 namespace mb4 {
+// Flush only floating-point results below the normal range while processing a
+// block. Restore the host thread's incoming FTZ setting at the end of the block.
+// Other MXCSR control and status bits are preserved. Non-x86 targets are unchanged.
+class ScopedFlushToZero {
+#if defined(MB4_HAS_MXCSR)
+  static constexpr unsigned ftz=0x8000u;
+  bool changed;
+#endif
+public:
+  ScopedFlushToZero() noexcept
+#if defined(MB4_HAS_MXCSR)
+    : changed((_mm_getcsr()&ftz)==0)
+#endif
+  {
+#if defined(MB4_HAS_MXCSR)
+    if(changed)_mm_setcsr(_mm_getcsr()|ftz);
+#endif
+  }
+  ~ScopedFlushToZero() noexcept {
+#if defined(MB4_HAS_MXCSR)
+    if(changed)_mm_setcsr(_mm_getcsr()&~ftz);
+#endif
+  }
+  ScopedFlushToZero(const ScopedFlushToZero&)=delete;
+  ScopedFlushToZero& operator=(const ScopedFlushToZero&)=delete;
+};
 #if defined(MB4_DETECTOR_AVX)
 inline bool detectorAVXAvailable(){
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -405,13 +435,15 @@ struct ExternalTiming {
 // Amount is a fraction of measured dB loss; cap protects headroom.
 struct AutoMakeupState {
   double input=0.,processed=0.,sumIn=0.,sumOut=0.,gain=1.,target=1.;
-  double average=0.,rise=0.,fall=0.,manualRise=0.,manualFall=0.,gainDb=0.,targetDb=0.,maxStep=0.,offStep=0.; int samples=0,window=1,activeWindows=0;
+  double average=0.,rise=0.,fall=0.,manualRise=0.,manualFall=0.,gainDb=0.,targetDb=0.,maxStep=0.,offStep=0.;
+  double cachedManual=0.,cachedTrim=1.; int samples=0,window=1,activeWindows=0;
   void prepare(double rate){window=std::max(1,int(rate*.020));average=pole(650.,rate/window);rise=pole(250.,rate);fall=pole(65.,rate);manualRise=pole(450.,rate);manualFall=pole(650.,rate);maxStep=12./rate;offStep=36./rate;}
   void clearMeasurement(){input=processed=sumIn=sumOut=0.;samples=activeWindows=0;target=1.;targetDb=0.;}
   void resetGain(){gain=1.;gainDb=0.;}
   double tick(double dryL,double dryR,double wetL,double wetR,double manual,double amount,bool enabled,double maxDb=6.){
     if(!enabled){if(samples||activeWindows||target!=1.)clearMeasurement();gainDb=std::max(0.,gainDb-std::min(offStep,gainDb*(1.-fall)));if(gainDb<.0001)gainDb=0.;gain=amp(gainDb);return gain;}
-    const double trim=amp(-manual);wetL*=trim;wetR*=trim;
+    if(manual!=cachedManual){cachedManual=manual;cachedTrim=amp(-manual);}
+    wetL*=cachedTrim;wetR*=cachedTrim;
     sumIn+=.5*(dryL*dryL+dryR*dryR);sumOut+=.5*(wetL*wetL+wetR*wetR);
     const double upper=std::clamp((amount-.75)*4.,0.,1.);
     if(++samples>=window){
@@ -662,7 +694,7 @@ struct DetailState {
     return amp(gainDb);
   }
 };
-struct BandState { double cachedWetDb=0.,cachedWetGain=1.; double localPeakGlue=0.,appliedGlue=0.;bool peakGlueActive=false;double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,glueAverage=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0; RecoveryTiming recovery{},peakRecovery{}; OpticalEnvelope optical{}; FetEnvelope fet{}; VcaEnvelope vca{}; MuEnvelope mu{}; TapeEnvelope tape{}; ParallelEnvelope parallel{}; ExternalTiming external{},externalPeak{},internalPeakModel{}; };
+struct BandState { double cachedWetDb=0.,cachedWetGain=1.; double localPeakGlue=0.,appliedGlue=0.;bool peakGlueActive=false;double reduction=0,rmsPower=0,extraGlue=0,gluePower=0,glueAverage=0,blend=1,solo=1,makeup=0,history=0; int source=-1; bool rms=false; double attack=0,release=0,peakAttack=0,glueAttack=0,glueRelease=0,releaseHopInternal=0,releaseHopExternal=0; RecoveryTiming recovery{},peakRecovery{}; OpticalEnvelope optical{}; FetEnvelope fet{}; VcaEnvelope vca{}; MuEnvelope mu{}; TapeEnvelope tape{}; ParallelEnvelope parallel{}; ExternalTiming external{},externalPeak{},internalPeakModel{}; };
 #include "Spectral.h"
 // Manual depth is a requested dynamic attenuation, not merely a ceiling.
 // Use a fixed 12 dB engagement span: at sufficient trigger level the full
@@ -732,6 +764,7 @@ public:
     const bool responseChanged=p.dynamicsResponse!=v.dynamicsResponse;
     const bool sideResponseChanged=p.sideDynamicsResponse!=v.sideDynamicsResponse;
     p=v;
+    spectral.configureActivity(p);internalPeaks.configureActivity(p);
     if(responseChanged)internalPeaks.clearResponseHistory();
     if(sideResponseChanged){spectral.clearResponseHistory();for(int i=0;i<4;++i){if(p.band[i].source>=ExternalBand)state[i].history=0.;focus[i].sideHistory=0.;}}
     for(int i=0;i<4;++i){auto& b=p.band[i]; auto& s=state[i]; s.attack=pole(std::max(.05,b.attack),sr);s.release=pole(std::max(1.,b.release),sr);
@@ -742,11 +775,13 @@ public:
       if(p.dynamicsResponse==TapeResponse)s.tape.prepare(b.attack,b.release,sr);
       if(p.dynamicsResponse==ParallelResponse)s.parallel.prepare(b.attack,b.release,sr);
       if(p.dynamicsResponse==UpwardResponse)detail[i].prepareUpward(b.attack,b.release,sr);
-      s.glueAttack=pole(20.,sr);s.glueRelease=pole(150.,sr);if(b.source<ExternalBand){const int hop=std::max(16,int(sr*.001));s.recovery.prepare(b.release,sr);if(p.dynamicsResponse==OpticalResponse)s.optical.prepare(b.attack,b.release,sr);s.peakRecovery.prepare(b.release,sr,hop);s.internalPeakModel.prepare(b.attack,b.release,sr,hop,p.dynamicsResponse);s.peakAttack=std::pow(s.attack,hop);}else{s.external.prepare(b.attack,b.release,sr,1,p.sideDynamicsResponse);s.externalPeak.prepare(b.attack,b.release,sr,16,p.sideDynamicsResponse);}if(s.source!=b.source||s.rms!=b.rms){s.rmsPower=0;s.history=0;focus[i].sideHistory=0.;s.optical.clear();s.fet.memory=0.;s.vca.clear();s.mu.clear();s.tape.clear();s.parallel.clear();if(s.source!=b.source){makeupMatch[i].clearMeasurement();makeupMatch[i].resetGain();warmth[i].clear();}s.source=b.source;s.rms=b.rms;}detectorEQ[i].configure(p.detectorHP,p.detectorLP,sr);}
+      s.releaseHopInternal=std::pow(s.release,std::max(16,int(sr*.001)));s.releaseHopExternal=std::pow(s.release,16);s.glueAttack=pole(20.,sr);s.glueRelease=pole(150.,sr);if(b.source<ExternalBand){const int hop=std::max(16,int(sr*.001));s.recovery.prepare(b.release,sr);if(p.dynamicsResponse==OpticalResponse)s.optical.prepare(b.attack,b.release,sr);s.peakRecovery.prepare(b.release,sr,hop);s.internalPeakModel.prepare(b.attack,b.release,sr,hop,p.dynamicsResponse);s.peakAttack=std::pow(s.attack,hop);}else{s.external.prepare(b.attack,b.release,sr,1,p.sideDynamicsResponse);s.externalPeak.prepare(b.attack,b.release,sr,16,p.sideDynamicsResponse);}if(s.source!=b.source||s.rms!=b.rms){s.rmsPower=0;s.history=0;focus[i].sideHistory=0.;s.optical.clear();s.fet.memory=0.;s.vca.clear();s.mu.clear();s.tape.clear();s.parallel.clear();if(s.source!=b.source){makeupMatch[i].clearMeasurement();makeupMatch[i].resetGain();warmth[i].clear();}s.source=b.source;s.rms=b.rms;}detectorEQ[i].configure(p.detectorHP,p.detectorLP,sr);}
     if(!initialized){current=p.cross;updateFilters();output=p.output;masterMix=std::clamp(p.masterMix,0.,1.);bool any=false;for(int j=0;j<p.count;++j)any|=p.band[j].solo;for(int i=0;i<4;++i){state[i].blend=p.band[i].bypass?0:p.band[i].mix;state[i].solo=(!any||p.band[i].solo)?1:0;state[i].makeup=p.band[i].makeup;} listen={};listen[std::clamp(p.audition+1,0,4)]=1;initialized=true;}
   }
-  std::array<double,2> tick(double l,double r,double sl,double srIn,bool sc,AnalysisSample* analysis=nullptr){
+  std::array<double,2> tick(double l,double r,double sl,double srIn,bool sc,AnalysisSample* analysis=nullptr,bool visualMetrics=true){
     if(!initialized)set(p);
+    bool needMetrics=visualMetrics;
+    if(!needMetrics)for(int i=0;i<p.count;++i)if(p.band[i].source>=ExternalBand&&(p.band[i].detail>0.||detail[i].gainDb!=0.)){needMetrics=true;break;}
     if(sc!=sideWasConnected){side={};spectral.clearSide();for(int i=0;i<4;++i){if(p.band[i].source>=ExternalBand){state[i].rmsPower=0.;state[i].history=0.;detectorEQ[i]={};detectorEQ[i].configure(p.detectorHP,p.detectorLP,sr);}if(p.band[i].source>=ExternalBand){focus[i].side={};focus[i].rms=focus[i].manualPower=focus[i].sideHistory=0;}}sideWasConnected=sc;}
     bool moving=false;
     for(int i=0;i<3;++i){if(current[i]!=p.cross[i]){moving=true; current[i]=p.cross[i]+smooth*(current[i]-p.cross[i]); if(std::abs(current[i]-p.cross[i])<1e-5)current[i]=p.cross[i];}}
@@ -802,7 +837,7 @@ public:
       audition[0]+=x*listen[i+1];audition[1]+=y*listen[i+1];
       double power=std::max(x*x,y*y);s.rmsPower=power+rmsPole*(s.rmsPower-power);
       double level=spectralActive(v)?0.:(v.rms?10.*std::log10(std::max(s.rmsPower,1e-24)):db(std::max(std::abs(x),std::abs(y))));
-      detector[i]=v.rms?std::sqrt(std::max(s.rmsPower,0.)):std::max(std::abs(x),std::abs(y));
+      if(visualMetrics)detector[i]=v.rms?std::sqrt(std::max(s.rmsPower,0.)):std::max(std::abs(x),std::abs(y));
       const bool conventionalInternal=v.source<ExternalBand&&!spectralActive(v);
       const bool optical=conventionalInternal&&p.dynamicsResponse==OpticalResponse;
       
@@ -853,7 +888,7 @@ public:
       s.makeup=v.makeup+smooth*(s.makeup-v.makeup);
       // Both master paths use the same phase-compensated bands. Solo
       // remains an audition mask even with master mix at zero.
-      effective[i]=db(1.+masterMix*s.blend*(amp(s.reduction)-1.));
+      if(needMetrics)effective[i]=db(1.+masterMix*s.blend*(amp(s.reduction)-1.));
       const double wetDb=s.reduction+s.makeup;if(wetDb!=s.cachedWetDb){s.cachedWetDb=wetDb;s.cachedWetGain=amp(wetDb);}
       const double wetGain=wetGains[i]=s.cachedWetGain;
       const double gain=1.+s.blend*(wetGain-1.);
@@ -894,13 +929,14 @@ public:
           const double main=std::sqrt(std::max(0.,f.collisionPower));
           const double sideLocal=std::sqrt(std::max(0.,f.rms));
           const double localDrive=-curve(db(sideLocal),v.focusThreshold,v.focusRatio,0.,120.);
-          const double overlap=std::clamp(localDrive/9.,0.,1.)*std::clamp((db(main)+75.)/20.,0.,1.);
+          const double mainPresence=std::clamp((db(main)+75.)/20.,0.,1.);
+          const double overlap=std::clamp(localDrive/9.,0.,1.)*mainPresence;
           const double depth=std::clamp(v.focusDepth,0.,maxFocusDepth);
           const double engage=depth>0.?std::clamp(-target/depth,0.,1.):0.;
           // No baseline: a silent or sub-threshold trigger must be neutral.
           // Full-source manual triggering provides a local sensitivity nudge
           // even off-frequency; real collisions unlock the full depth.
-          const double dynamic=v.manualFocus?engage*(.40+.60*overlap):engage*std::clamp((db(main)+75.)/20.,0.,1.);
+          const double dynamic=v.manualFocus?engage*(.40+.60*overlap):engage*mainPresence;
           target=-depth*dynamic;
         }else {f.collisionPower=0.;f.collisionProbe={};}
         const double t=target<f.reduction?s.attack:s.release;
@@ -916,7 +952,7 @@ public:
         // Focus acts on the reconstructed wet signal, so adjacent crossover
         // contributions cannot fill in a deep notch. Owner mix/solo/bypass gate it.
         focusDelta[i]=s.blend*s.solo*f.blend*(amp(f.reduction)-1.);
-        f.effective=db(1.+masterMix*focusDelta[i]);
+        if(needMetrics)f.effective=db(1.+masterMix*focusDelta[i]);
       }else if(f.initialized){f={};}
       dry[0]+=a[i]*s.solo;dry[1]+=b[i]*s.solo;
       spectralWet[i]={a[i]*wetGain,b[i]*wetGain};
@@ -924,8 +960,8 @@ public:
     }
     if(analysis)for(int i=0;i<4;++i)analysis->focusPeak[i]=i<p.count?focus[i].detector:0.;
     for(int i=p.count;i<4;++i){effective[i]=detector[i]=0;if(focus[i].initialized)focus[i]={};}
-    const bool externalRunning=spectral.tick(spectralWet,p,current,state,sl,srIn,sc,masterMix,effective,l,r);
-    const bool internalRunning=internalPeaks.tick(spectralWet,p,current,state,l,r,true,masterMix,effective);
+    const bool externalRunning=spectral.tick(spectralWet,p,current,state,sl,srIn,sc,masterMix,effective,l,r,needMetrics);
+    const bool internalRunning=internalPeaks.tick(spectralWet,p,current,state,l,r,true,masterMix,effective,0.,0.,needMetrics);
     const bool spectralRunning=externalRunning||internalRunning;
     // Add only the spectral delta from the wet branch. This preserves the
     // original scalar-compression path bit-for-bit with spectral mode off.
@@ -957,7 +993,7 @@ public:
           for(int ch=0;ch<2;++ch){wetOut[ch]+=spectralWet[i][ch]*(g-1.)*blend;spectralWet[i][ch]*=g;}
           // Report the combined effective attenuation without counting makeup.
           const double w=masterMix*s.blend;
-          if(w>0.){const double base=std::clamp((amp(effective[i])-1.+w)/w,0.,1.);effective[i]=db(1.+w*(base*g-1.));}
+          if(needMetrics&&w>0.){const double base=std::clamp((amp(effective[i])-1.+w)/w,0.,1.);effective[i]=db(1.+w*(base*g-1.));}
         }
       }else {st.gluePower=0.;st.appliedGlue=0.;}
       const bool enabled=v.autoMakeup>0.&&!v.bypass&&v.mix>0.&&p.masterMix>0.;
@@ -1122,7 +1158,7 @@ public:
     queued=false;
     if(layout||modes){previous=core;if(layout)core.reset(rate);else for(int b=0;b<count;++b)if(modes&(1u<<b)){if(current.band[b].source!=p.band[b].source)core.clearDetectorMode(b);else if(p.band[b].source>=ExternalBand)core.clearSpectralMode(b);else core.clearInternalMode(b);}total=remaining=std::max(1,int(rate*.015));}
     current=p;count=p.count;core.set(p);}
-  std::array<double,2> tick(double l,double r,double sl,double sr,bool sc,AnalysisSample* a=nullptr){auto y=core.tick(l,r,sl,sr,sc,a);graphSignal=core.compressionSignal();if(remaining){auto old=previous.tick(l,r,sl,sr,sc);auto oldGraph=previous.compressionSignal();const double t=1.-double(remaining--)/total;for(int i=0;i<2;++i){y[i]=old[i]+t*(y[i]-old[i]);graphSignal[i]=oldGraph[i]+t*(graphSignal[i]-oldGraph[i]);}if(!remaining&&queued){auto next=pending;set(next);}}if(outputPeakAlgorithm)return trueGuard.tick(y,outputPeakProtection);trueGuard.deactivate();return guard.tick(y,outputPeakProtection);}
+  std::array<double,2> tick(double l,double r,double sl,double sr,bool sc,AnalysisSample* a=nullptr,bool visualMetrics=true){auto y=core.tick(l,r,sl,sr,sc,a,visualMetrics);graphSignal=core.compressionSignal();if(remaining){auto old=previous.tick(l,r,sl,sr,sc,nullptr,visualMetrics);auto oldGraph=previous.compressionSignal();const double t=1.-double(remaining--)/total;for(int i=0;i<2;++i){y[i]=old[i]+t*(y[i]-old[i]);graphSignal[i]=oldGraph[i]+t*(graphSignal[i]-oldGraph[i]);}if(!remaining&&queued){auto next=pending;set(next);}}if(outputPeakAlgorithm)return trueGuard.tick(y,outputPeakProtection);trueGuard.deactivate();return guard.tick(y,outputPeakProtection);}
   std::array<double,2> compressionSignal()const{return graphSignal;}
   int limiterAlgorithm()const{return outputPeakAlgorithm;}
   double peakReduction()const{return outputPeakAlgorithm?trueGuard.reduction():guard.reduction();}

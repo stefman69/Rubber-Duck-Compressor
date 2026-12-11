@@ -15,12 +15,35 @@ inline double spectralResponse(double f,double center,double cut,double rate,boo
   const double a=std::pow(10.,cut/20.);
   return internal?10.*std::log10((u*u+a*a)/(u*u+1.)):10.*std::log10((u*u+a)/(u*u+1./a));
 }
+// Separate state for each channel; the SSE path holds both channels in a
+// register through the cascade. Scalar path follows the same recurrence.
+struct PackedBiquad {
+  std::array<double,2> z1{},z2{};
+  double tick(int ch,double x,const Coeff& c){double y=c.b0*x+z1[ch];z1[ch]=c.b1*x-c.a1*y+z2[ch];z2[ch]=c.b2*x-c.a2*y;if(std::abs(z1[ch])<1e-25)z1[ch]=0.;if(std::abs(z2[ch])<1e-25)z2[ch]=0.;return y;}
+#if defined(MB4_DETECTOR_SSE2)
+  __m128d tick(__m128d x,const Coeff& c){const auto y=_mm_add_pd(_mm_mul_pd(_mm_set1_pd(c.b0),x),_mm_loadu_pd(z1.data()));
+    auto n1=_mm_add_pd(_mm_sub_pd(_mm_mul_pd(_mm_set1_pd(c.b1),x),_mm_mul_pd(_mm_set1_pd(c.a1),y)),_mm_loadu_pd(z2.data()));
+    auto n2=_mm_sub_pd(_mm_mul_pd(_mm_set1_pd(c.b2),x),_mm_mul_pd(_mm_set1_pd(c.a2),y));
+    const auto sign=_mm_set1_pd(-0.),eps=_mm_set1_pd(1e-25);n1=_mm_andnot_pd(_mm_cmplt_pd(_mm_andnot_pd(sign,n1),eps),n1);n2=_mm_andnot_pd(_mm_cmplt_pd(_mm_andnot_pd(sign,n2),eps),n2);
+    _mm_storeu_pd(z1.data(),n1);_mm_storeu_pd(z2.data(),n2);return y;}
+#endif
+};
+struct PackedFocus {
+  std::array<double,2> s1{},s2{};
+  double tick(int ch,double x,double a1,double a2,double a3,double k){const double v3=x-s2[ch],v1=a1*s1[ch]+a2*v3,v2=s2[ch]+a2*s1[ch]+a3*v3;s1[ch]=2*v1-s1[ch];s2[ch]=2*v2-s2[ch];if(std::abs(s1[ch])<1e-25)s1[ch]=0.;if(std::abs(s2[ch])<1e-25)s2[ch]=0.;return k*v1;}
+#if defined(MB4_DETECTOR_SSE2)
+  __m128d tick(__m128d x,double a1,double a2,double a3,double k){const auto S1=_mm_loadu_pd(s1.data()),S2=_mm_loadu_pd(s2.data());const auto v3=_mm_sub_pd(x,S2);
+    const auto v1=_mm_add_pd(_mm_mul_pd(_mm_set1_pd(a1),S1),_mm_mul_pd(_mm_set1_pd(a2),v3));const auto v2=_mm_add_pd(_mm_add_pd(S2,_mm_mul_pd(_mm_set1_pd(a2),S1)),_mm_mul_pd(_mm_set1_pd(a3),v3));
+    const auto sign=_mm_set1_pd(-0.),eps=_mm_set1_pd(1e-25),two=_mm_set1_pd(2.);auto n1=_mm_sub_pd(_mm_mul_pd(two,v1),S1),n2=_mm_sub_pd(_mm_mul_pd(two,v2),S2);
+    n1=_mm_andnot_pd(_mm_cmplt_pd(_mm_andnot_pd(sign,n1),eps),n1);n2=_mm_andnot_pd(_mm_cmplt_pd(_mm_andnot_pd(sign,n2),eps),n2);_mm_storeu_pd(s1.data(),n1);_mm_storeu_pd(s2.data(),n2);return _mm_mul_pd(_mm_set1_pd(k),v1);}
+#endif
+};
 struct SpectralCell {
   double hz=0, center=0, sine=0,cosine=0, alpha=0, level=0, reduction=0, applied=0, peakDecay=0;
   Coeff detectorCoeff{},eq{};
   double recoveryHistory=0.,audioGain=1.,targetGain=1.;
-  std::array<Biquad,2> audio{};
-  std::array<FocusFilter,2> externalAudio{};double externalG=0.;
+  PackedBiquad audio{};
+  PackedFocus externalAudio{};double externalG=0.;
   int owner=0;bool detect=false;
   void configure(double f,double sr,bool internal){
     hz=center=f;const double w=2.*pi*f/sr;sine=std::sin(w);cosine=std::cos(w);externalG=std::tan(w*.5);
@@ -163,13 +186,13 @@ template<bool Internal> class SpectralBankImpl {
   std::array<bool,cellCount> audioWasRunning{};
   std::array<int,cellCount> audioCells{};int audioCount=0;
   double centerPole=0.;
-  double rate=48000, powerPole=0,gainSmooth=0;int phase=0,valid=0;bool running=false;
-  std::array<double,3> lastCross{};int lastCount=0;std::array<bool,4> active{};
+  double rate=48000, powerPole=0,gainSmooth=0;double externalGateFloor=amp(-85.),motionPeakFloor=amp(-75.);int phase=0,valid=0;bool running=false;
+  std::array<double,3> lastCross{};int lastCount=0;std::array<bool,4> active{};bool enabledBySettings=false;
   int hop=16;
   // A very deep narrow moving notch can turn pitch vibrato into tremolo.
   // Detect continuous movement of the dominant local peak (not jumps
   // between distinct notes/partials), then stabilize only its local notch.
-  struct Motion { double center=0.,average=0.,travel=0.,mix=0.,targetMix=0.,gainDb=0.,targetDb=0.,history=0.; double a1=1.,a2=0.,a3=0.,k=0.,flat=0.; std::array<std::array<FocusFilter,3>,2> filter{}; };
+  struct Motion { double center=0.,average=0.,travel=0.,mix=0.,targetMix=0.,gainDb=0.,targetDb=0.,history=0.; double a1=1.,a2=0.,a3=0.,k=0.,flat=0.; std::array<PackedFocus,3> filter{}; };
   static constexpr int motionTracks=8;
   std::array<std::array<Motion,Internal?motionTracks:1>,4> motion{}; double motionAverage=0.,motionTravel=0.,motionBlend=0.,motionDepth=0.;
 
@@ -183,7 +206,10 @@ template<bool Internal> class SpectralBankImpl {
     // A fixed-Q notch's loss/dB is greatest as attenuation approaches zero.
     // Bound each filter's loss for any smaller gain using this derivative.
     std::array<double,cellCount> coss{},alpha{},prevUpper{},a{},depth{},sines{};
-    for(int j=0;j<n;++j){const auto& c=cells[ids[j]];const double w=2.*pi*centers[ids[j]]/rate;coss[j]=std::cos(w);sines[j]=std::sin(w);alpha[j]=sines[j]/(2.*(Internal?internalPeakQ:6.5));depth[j]=-c.reduction;if constexpr(!Internal)a[j]=amp(c.reduction);}
+    for(int j=0;j<n;++j){const auto& c=cells[ids[j]];
+      if constexpr(Internal){const double w=2.*pi*centers[ids[j]]/rate;coss[j]=std::cos(w);sines[j]=std::sin(w);alpha[j]=sines[j]/(2.*internalPeakQ);}
+      else {coss[j]=c.cosine;sines[j]=c.sine;alpha[j]=c.alpha;}
+      depth[j]=-c.reduction;if constexpr(!Internal)a[j]=amp(c.reduction);}
     double maximumUpper=0.;
     for(int k=0;k<2*n-1;++k){
       const double f=k%2?std::sqrt(centers[ids[k/2]]*centers[ids[k/2+1]]):centers[ids[k/2]];
@@ -217,11 +243,19 @@ template<bool Internal> class SpectralBankImpl {
   }
   static double smoothstep(double v){v=std::clamp(v,0.,1.);return v*v*(3.-2.*v);}
 public:
-  void reset(double sr){rate=sr;hop=Internal?std::max(16,int(sr*.001)):16;phase=0;running=false;valid=0;lastCount=0;active={};triggerLanes={};mainLanes={};
+  void reset(double sr){rate=sr;hop=Internal?std::max(16,int(sr*.001)):16;phase=0;running=false;valid=0;lastCount=0;active={};enabledBySettings=false;triggerLanes={};mainLanes={};
 #if defined(MB4_DETECTOR_AVX)
     triggerLanes.wide=detectorAVXAvailable();if constexpr(!Internal)mainLanes.wide=triggerLanes.wide;
 #endif
     detectSpans=0;audioCount=0;audioWasRunning={};centerPole=std::exp(-double(hop)/(rate*.012));powerPole=pole(10.,sr);gainSmooth=pole(Internal?3.:20.,sr);motion={};motionAverage=pole(180.,sr/hop);motionTravel=pole(100.,sr/hop);motionBlend=pole(120.,sr);motionDepth=pole(100.,sr/hop);for(auto& cell:cells)cell={};for(int i=0;i<cellCount;++i){const double f=spectralHz(i*(Internal?1:4));if(f>=sr*.45)break;cells[i].configure(f,sr,Internal);triggerLanes.configure(i,cells[i].detectorCoeff,cells[i].peakDecay);if constexpr(!Internal)mainLanes.configure(i,cells[i].detectorCoeff,cells[i].peakDecay);++valid;}}
+  // Band activity is constant between Settings updates. Compute it once per
+  // update; sidechain connection is applied at sample rate in tick().
+  void configureActivity(const Settings& p){
+    enabledBySettings=false;
+    for(int b=0;b<4;++b){active[b]=b<p.count&&spectralActive(p.band[b])&&(Internal?p.band[b].source==InternalBand:p.band[b].source>=ExternalBand);
+      if constexpr(Internal)active[b]=active[b]&&p.band[b].ratio>1.&&p.band[b].range>0.;
+      enabledBySettings|=active[b]&&(Internal||(p.band[b].ratio>1.&&p.band[b].range>0.));}
+  }
   // A mode transition gets its own new gain path. Keep valid detector
   // history for neighbouring bands, but never carry obsolete cuts into it.
   void clearBandReduction(int band){motion[band]={};for(int i=0;i<valid;++i){auto& c=cells[i];if(c.owner!=band)continue;c.audio={};c.externalAudio={};c.reduction=c.applied=c.recoveryHistory=0.;c.audioGain=c.targetGain=1.;if constexpr(!Internal)c.eq={};}}
@@ -232,8 +266,8 @@ public:
   // A relative floor rejects off-frequency detector leakage without normalising
   // away the actual sidechain amplitude. Multiple simultaneous peaks are allowed.
   bool tick(std::array<std::array<double,2>,4>& wet,const Settings& p,const std::array<double,3>& cross,
-            const std::array<BandState,4>& state,double sl,double sr,bool sc,double master,Quad& effective,double mainL=0.,double mainR=0.){
-    bool enabled=false;for(int b=0;b<4;++b){active[b]=b<p.count&&spectralActive(p.band[b])&&(Internal?p.band[b].source==InternalBand:p.band[b].source>=ExternalBand);if constexpr(Internal)active[b]=active[b]&&p.band[b].ratio>1.&&p.band[b].range>0.;enabled|=active[b]&&(Internal||(sc&&p.band[b].ratio>1.&&p.band[b].range>0.));}
+            const std::array<BandState,4>& state,double sl,double sr,bool sc,double master,Quad& effective,double mainL=0.,double mainR=0.,bool needMetrics=true){
+    const bool enabled=enabledBySettings&&(Internal||sc);
     if(!enabled&&!running)return false;
     if(!running){phase=0;running=true;lastCount=0;audioCount=0;}
     // Crossovers are already smoothed by EngineCore. Map at control rate,
@@ -256,7 +290,7 @@ public:
       bool tail=false;
       Quad mainTop{};if constexpr(!Internal)for(int i=0;i<valid;++i)mainTop[cells[i].owner]=std::max(mainTop[cells[i].owner],mainLanes.held[i]);
       std::array<double,cellCount> centers{},peakHz{},peakTarget{},peakAmplitude{};
-      Quad releaseHop{};for(int b=0;b<4;++b)releaseHop[b]=std::pow(state[b].release,hop);
+      Quad releaseHop{};for(int b=0;b<4;++b)releaseHop[b]=Internal?state[b].releaseHopInternal:state[b].releaseHopExternal;
       for(int i=0;i<valid;++i){auto& c=cells[i];const auto& b=p.band[c.owner];const auto& s=state[c.owner];
         centers[i]=c.center;double target=0.;if(sc&&active[c.owner]&&c.level>1e-10){
           auto weightAt=[&](){
@@ -281,7 +315,7 @@ public:
           }else{
             const double weight=weightAt();
             target=curve(db(c.level),b.threshold,std::max(1.,b.ratio),b.knee,b.range)*weight;
-            const double gate=std::max(amp(-85.),mainTop[c.owner]*.003);target*=smoothstep((mainLanes.held[i]/gate-1.)/3.);
+            const double gate=std::max(externalGateFloor,mainTop[c.owner]*.003);target*=smoothstep((mainLanes.held[i]/gate-1.)/3.);
           }
         }
         if constexpr(Internal){
@@ -298,7 +332,7 @@ public:
         // Follow several simultaneous partials. Match in log-frequency,
         // not by detector-cell index, so crossing a cell does not reset memory.
         std::array<bool,motionTracks> used{};
-        for(int n=0;n<motionTracks;++n){int best=-1;double largest=amp(-75.);
+        for(int n=0;n<motionTracks;++n){int best=-1;double largest=motionPeakFloor;
           for(int i=0;i<valid;++i)if(cells[i].owner==b&&peakAmplitude[i]>largest){best=i;largest=peakAmplitude[i];}
           if(best<0||!active[b])break;
           const double f=std::log2(peakHz[best]);const double depth=-peakTarget[best];peakAmplitude[best]=0.;
@@ -339,39 +373,60 @@ public:
     }
     const auto before=wet;
     Quad deepest{};Quad deepestGain{1.,1.,1.,1.};
+#if defined(MB4_DETECTOR_SSE2)
+    __m128d channels[4];for(int b=0;b<4;++b)channels[b]=_mm_loadu_pd(wet[b].data());
+#endif
     for(int k=0;k<audioCount;++k){const int i=audioCells[k];auto& c=cells[i];
       if constexpr(Internal){
         if(std::abs(c.applied)>.0005||std::abs(c.audioGain-1.)>1e-6){
           audioWasRunning[i]=true;c.audioGain=c.targetGain+gainSmooth*(c.audioGain-c.targetGain);
-          for(int ch=0;ch<2;++ch){auto& x=wet[c.owner][ch];x+=(c.audioGain-1.)*c.audio[ch].tick(x,c.eq);}
+#if defined(MB4_DETECTOR_SSE2)
+          auto& x=channels[c.owner];const auto filtered=c.audio.tick(x,c.eq);x=_mm_add_pd(x,_mm_mul_pd(_mm_set1_pd(c.audioGain-1.),filtered));
+#else
+          for(int ch=0;ch<2;++ch){auto& x=wet[c.owner][ch];x+=(c.audioGain-1.)*c.audio.tick(ch,x,c.eq);}
+#endif
           deepestGain[c.owner]=std::min(deepestGain[c.owner],c.audioGain);
         }else if(audioWasRunning[i]){c.audio={};c.externalAudio={};c.audioGain=1.;audioWasRunning[i]=false;}
       }else if(std::abs(c.applied)>.0005||std::abs(c.audioGain-1.)>1e-6){
         audioWasRunning[i]=true;c.audioGain=c.targetGain+gainSmooth*(c.audioGain-c.targetGain);
         const double g=c.externalG,k=1./(6.5*std::sqrt(std::max(1e-12,c.audioGain)));
         const double a1=1./(1.+g*(g+k)),a2=g*a1,a3=g*a2;
-        for(int ch=0;ch<2;++ch){auto& x=wet[c.owner][ch];x+=(c.audioGain-1.)*c.externalAudio[ch].tick(x,a1,a2,a3,k);}
+#if defined(MB4_DETECTOR_SSE2)
+        auto& x=channels[c.owner];const auto filtered=c.externalAudio.tick(x,a1,a2,a3,k);x=_mm_add_pd(x,_mm_mul_pd(_mm_set1_pd(c.audioGain-1.),filtered));
+#else
+        for(int ch=0;ch<2;++ch){auto& x=wet[c.owner][ch];x+=(c.audioGain-1.)*c.externalAudio.tick(ch,x,a1,a2,a3,k);}
+#endif
         deepestGain[c.owner]=std::min(deepestGain[c.owner],c.audioGain);
       }else if(audioWasRunning[i]){c.externalAudio={};c.audioGain=1.;audioWasRunning[i]=false;}
     }
-    for(int b=0;b<p.count;++b)deepest[b]=db(deepestGain[b]);
+#if defined(MB4_DETECTOR_SSE2)
+    for(int b=0;b<4;++b)_mm_storeu_pd(wet[b].data(),channels[b]);
+#endif
+    if(needMetrics)for(int b=0;b<p.count;++b)deepest[b]=db(deepestGain[b]);
     if constexpr(Internal)for(int b=0;b<p.count;++b){const auto& st=state[b];
       for(auto& m:motion[b]){
         if(m.mix==0.&&m.targetMix==0.&&m.targetDb==0.&&m.gainDb==0.&&m.history==0.)continue;
         m.mix=m.targetMix+motionBlend*(m.mix-m.targetMix);
         m.gainDb=st.recovery.step(m.targetDb,m.gainDb,st.attack,m.history);
         if(m.mix<1e-8)m.mix=0.;
-        if(m.mix>0.||m.targetMix>0.){const double g=amp(m.gainDb);for(int ch=0;ch<2;++ch){
-          const double u=m.filter[ch][0].tick(before[b][ch]*g-wet[b][ch],m.a1,m.a2,m.a3,m.k);
-          const double v=m.filter[ch][1].tick(u,m.a1,m.a2,m.a3,m.k);
-          const double w=m.filter[ch][2].tick(v,m.a1,m.a2,m.a3,m.k);
-          const double correction=u+m.flat*(2.*u-3.*v+w);
-          wet[b][ch]+=m.mix*correction;}
-          deepest[b]=std::min(deepest[b],db(deepestGain[b]+m.mix*(g-deepestGain[b])));
+        if(m.mix>0.||m.targetMix>0.){const double g=amp(m.gainDb);
+#if defined(MB4_DETECTOR_SSE2)
+          const auto previous=_mm_loadu_pd(wet[b].data());
+          const auto input=_mm_sub_pd(_mm_mul_pd(_mm_loadu_pd(before[b].data()),_mm_set1_pd(g)),previous);
+          const auto u=m.filter[0].tick(input,m.a1,m.a2,m.a3,m.k),v=m.filter[1].tick(u,m.a1,m.a2,m.a3,m.k),w=m.filter[2].tick(v,m.a1,m.a2,m.a3,m.k);
+          const auto shape=_mm_add_pd(_mm_sub_pd(_mm_mul_pd(_mm_set1_pd(2.),u),_mm_mul_pd(_mm_set1_pd(3.),v)),w);
+          const auto correction=_mm_add_pd(u,_mm_mul_pd(_mm_set1_pd(m.flat),shape));
+          _mm_storeu_pd(wet[b].data(),_mm_add_pd(previous,_mm_mul_pd(_mm_set1_pd(m.mix),correction)));
+#else
+          for(int ch=0;ch<2;++ch){const double u=m.filter[0].tick(ch,before[b][ch]*g-wet[b][ch],m.a1,m.a2,m.a3,m.k);
+            const double v=m.filter[1].tick(ch,u,m.a1,m.a2,m.a3,m.k),w=m.filter[2].tick(ch,v,m.a1,m.a2,m.a3,m.k);
+            const double correction=u+m.flat*(2.*u-3.*v+w);wet[b][ch]+=m.mix*correction;}
+#endif
+          if(needMetrics)deepest[b]=std::min(deepest[b],db(deepestGain[b]+m.mix*(g-deepestGain[b])));
         }else m.filter={};
       }
     }
-    for(int b=0;b<p.count;++b)if(deepest[b]<0.){
+    if(needMetrics)for(int b=0;b<p.count;++b)if(deepest[b]<0.){
       double combined=deepest[b];if constexpr(Internal)if(p.band[b].source==InternalBand&&p.band[b].spectral)combined+=state[b].reduction;
       effective[b]=std::min(effective[b],db(1.+master*state[b].blend*state[b].solo*(amp(combined)-1.)));}
     return true;
